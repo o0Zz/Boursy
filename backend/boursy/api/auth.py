@@ -1,5 +1,6 @@
 """Login with a username and password, a signed session cookie, and user management for admins."""
 
+import hmac
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -18,7 +19,7 @@ from boursy.users import (
     create_user,
     delete_user,
     get_by_name,
-    hash_password,
+    set_password,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -36,7 +37,9 @@ def require_user(request: Request) -> int:
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, require_user(request))
-    if user is None:  # deleted while logged in
+    key = request.session.get("key")
+    # Deleted, or password changed since this session started.
+    if user is None or not isinstance(key, str) or not hmac.compare_digest(key, user.session_key):
         request.session.clear()
         raise HTTPException(status_code=401, detail="Not authenticated")
     return user
@@ -72,6 +75,7 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> dic
         raise HTTPException(status_code=401, detail="Wrong username or password")
     request.session.clear()
     request.session["user_id"] = user.id
+    request.session["key"] = user.session_key
     return user_out(user)
 
 
@@ -93,7 +97,7 @@ class PasswordIn(BaseModel):
 
 @router.post("/password")
 def change_password(
-    body: PasswordIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+    body: PasswordIn, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> dict:
     if not check_password(body.current, user.password_hash):
         time.sleep(FAILED_LOGIN_DELAY_S)
@@ -102,8 +106,9 @@ def change_password(
         check_new_password(body.new)
     except UserError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    user.password_hash = hash_password(body.new)
+    set_password(user, body.new)  # ends the user's other sessions
     db.commit()
+    request.session["key"] = user.session_key  # but keeps this one
     return {"ok": True}
 
 
@@ -149,7 +154,7 @@ def update_user(user_id: int, body: UserPatch, db: Session = Depends(get_db)) ->
     try:
         if body.password is not None:
             check_new_password(body.password)
-            user.password_hash = hash_password(body.password)
+            set_password(user, body.password)
         if body.is_admin is not None and body.is_admin != user.is_admin:
             if not body.is_admin and admin_count(db) <= 1:
                 raise UserError("Cannot remove the last admin")

@@ -133,3 +133,47 @@ def test_bootstrap_sets_owner_password_once(session, tmp_path):
     session.commit()
     bootstrap(session, settings)
     assert check_password("changed-in-ui", owner.password_hash)
+
+
+def test_sessions_end_on_delete_and_password_change(auth_client, client_factory):
+    alice = add_alice(auth_client)
+    other = client_factory()  # alice's second device
+    assert login(other, "alice", "alice-pass-1").status_code == 200
+
+    # A password reset by an admin ends her sessions.
+    auth_client.patch(f"/api/users/{alice['id']}", json={"password": "reset-pass-1"})
+    assert other.get("/api/auth/me").status_code == 401
+    assert login(other, "alice", "reset-pass-1").status_code == 200
+
+    # Her own change keeps the current session and ends the others.
+    third = client_factory()
+    login(third, "alice", "reset-pass-1")
+    assert other.post("/api/auth/password", json={"current": "reset-pass-1", "new": "alice-pass-3"}).json()
+    assert other.get("/api/auth/me").status_code == 200
+    assert third.get("/api/auth/me").status_code == 401
+
+    # Deleted, then a new user: the old cookie does not open the new account, and ids are not reused.
+    assert auth_client.delete(f"/api/users/{alice['id']}").status_code == 200
+    carol = auth_client.post(
+        "/api/users", json={"username": "carol", "password": "carol-pass-1", "is_admin": True}
+    )
+    assert carol.json()["id"] != alice["id"]
+    assert other.get("/api/auth/me").status_code == 401
+
+
+def test_notification_targets_are_checked(auth_client):
+    cfg = auth_client.get("/api/settings").json()["settings"]
+    for bad in ({"ntfy_topic": "other/../x"}, {"mail_to": "a@b.c, evil@x.y"}, {"mail_to": "nope"}):
+        r = auth_client.put("/api/settings", json={**cfg, "notify": {**cfg["notify"], **bad}})
+        assert r.status_code == 422, bad
+    ok = {"ntfy_topic": "boursy-Abc_123", "mail_to": "me@example.org"}
+    assert (
+        auth_client.put("/api/settings", json={**cfg, "notify": {**cfg["notify"], **ok}}).status_code == 200
+    )
+
+
+def test_reset_with_capital_sticks(auth_client):
+    auth_client.get("/api/portfolios")
+    r = auth_client.post("/api/portfolios/paper/reset", json={"confirm": "paper", "capital": 5000})
+    assert r.json()["cash"] == 5000
+    assert auth_client.get("/api/portfolios/paper").json()["cash"] == 5000

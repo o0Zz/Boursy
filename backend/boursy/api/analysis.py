@@ -1,6 +1,7 @@
 """Backtests, settings, AI reviews and costs, stock events."""
 
 import datetime as dt
+import re
 import threading
 from datetime import date
 
@@ -113,6 +114,10 @@ def delete_backtest(run_id: int, db: Session = Depends(get_db), user: User = Dep
 # ---------------------------------------------------------------- settings
 
 
+NTFY_TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+EMAIL_RE = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
+
+
 def server_effective(request: Request, db: Session) -> Settings:
     return effective_settings(request.app.state.settings, load_server_settings(db))
 
@@ -153,6 +158,11 @@ def put_settings(
         cfg = AppSettings.model_validate(body)
     except ValidationError as exc:
         raise validation_error(exc) from exc
+    topic, mail = cfg.notify.ntfy_topic, cfg.notify.mail_to
+    if topic and not NTFY_TOPIC_RE.fullmatch(topic):
+        raise HTTPException(422, "notify.ntfy_topic: letters, digits, dash and underscore only (64 at most)")
+    if mail and not EMAIL_RE.fullmatch(mail):
+        raise HTTPException(422, "notify.mail_to: not an email address")
     # The Dashboard page owns this section; a stale Settings form must not overwrite it.
     cfg.dashboard = load_app_settings(db, user.id).dashboard
     save_app_settings(db, user.id, cfg)

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from boursy.appconfig import load_app_settings, save_app_settings
 from boursy.config import Settings
-from boursy.db.models import AppConfig, BacktestRun, Notification, Portfolio, User
+from boursy.db.models import AppConfig, BacktestRun, Notification, Portfolio, User, new_session_key
 from boursy.trading.portfolio import delete_portfolio
 
 log = logging.getLogger(__name__)
@@ -46,6 +46,12 @@ def check_password(password: str, stored: str) -> bool:
         password.encode(), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p), dklen=len(expected)
     )
     return hmac.compare_digest(actual, expected)
+
+
+def set_password(user: User, password: str) -> None:
+    """Store the new hash and end every open session of the user."""
+    user.password_hash = hash_password(password)
+    user.session_key = new_session_key()
 
 
 def check_new_password(password: str) -> None:
@@ -106,7 +112,7 @@ def bootstrap(session: Session, settings: Settings) -> None:
         log.info("Created the first admin user 'owner'")
     if admin.password_hash or not settings.app_password:
         return
-    admin.password_hash = hash_password(settings.app_password)
+    set_password(admin, settings.app_password)
     cfg = load_app_settings(session, admin.id)
     cfg.notify.ntfy_topic = cfg.notify.ntfy_topic or settings.ntfy_topic
     cfg.notify.mail_to = cfg.notify.mail_to or settings.mail_to

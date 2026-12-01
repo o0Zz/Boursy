@@ -31,8 +31,9 @@ export default function Login() {
       } catch {
         /* private mode */
       }
-      qc.clear(); // nothing cached from another account
       qc.setQueryData(["me"], me);
+      // Nothing cached from another account. Keep "me": App is subscribed to it.
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
     } finally {

@@ -110,8 +110,8 @@ export default function Layout() {
   const pending = portfolios.reduce((n, p) => n + p.pending_proposals, 0);
   const logout = async () => {
     await post("/auth/logout");
-    qc.clear();
     qc.setQueryData(["me"], null);
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
   };
 
   return (

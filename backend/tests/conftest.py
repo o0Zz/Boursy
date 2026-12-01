@@ -90,3 +90,9 @@ def client(settings: Settings, provider: FakeProvider):
 def auth_client(client: TestClient) -> TestClient:
     assert client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200
     return client
+
+
+@pytest.fixture
+def client_factory(client: TestClient):
+    """More clients on the same running app, each with its own cookies (other browsers)."""
+    return lambda: TestClient(client.app)

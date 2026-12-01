@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from boursy.api.auth import current_user, require_user
-from boursy.appconfig import load_app_settings
+from boursy.appconfig import load_app_settings, save_app_settings
 from boursy.db.models import CashMovement, EquitySnapshot, Portfolio, Position, Proposal, Stock, Trade, User
 from boursy.db.session import get_db
 from boursy.market import next_binary_event, trading_days_between, upcoming_events
@@ -360,5 +360,8 @@ def reset(
     pf = portfolio_or_404(db, user, mode)
     cfg = load_app_settings(db, user.id)
     capital = body.capital or getattr(cfg.portfolios, f"{pf.mode}_capital")
+    # Keep the settings in line, or the next ensure_portfolios would put the old capital back.
+    setattr(cfg.portfolios, f"{pf.mode}_capital", capital)
+    save_app_settings(db, user.id, cfg)
     pf = reset_portfolio(db, pf, capital, today_for(request))
     return {"mode": pf.mode, "cash": pf.cash}

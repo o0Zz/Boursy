@@ -10,6 +10,7 @@ server settings, shared by every user.
 """
 
 import json
+import secrets
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -41,18 +42,20 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("username", sa.String(length=64), nullable=False),
         sa.Column("password_hash", sa.String(length=256), nullable=False),
+        sa.Column("session_key", sa.String(length=64), nullable=False),
         sa.Column("is_admin", sa.Boolean(), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_users")),
         sa.UniqueConstraint("username", name=op.f("uq_users_username")),
+        sqlite_autoincrement=True,
     )
     bind = op.get_bind()
     bind.execute(
         sa.text(
-            "INSERT INTO users (id, username, password_hash, is_admin, created_at) "
-            "VALUES (:id, 'owner', '', 1, :now)"
+            "INSERT INTO users (id, username, password_hash, session_key, is_admin, created_at) "
+            "VALUES (:id, 'owner', '', :key, 1, :now)"
         ),
-        {"id": OWNER_ID, "now": _now()},
+        {"id": OWNER_ID, "key": secrets.token_hex(16), "now": _now()},
     )
 
     # Move the AI settings out of the (single) user settings row.

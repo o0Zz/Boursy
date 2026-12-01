@@ -21,7 +21,8 @@ backtest_lock = threading.Lock()
 
 
 def load_instruments(session: Session, symbols: list[str] | None = None) -> list[Instrument]:
-    q = select(Stock).where(Stock.active.is_(True))
+    """The given symbols, or by default the active PEA-eligible stocks (the backtest simulates a PEA)."""
+    q = select(Stock).where(Stock.active.is_(True), Stock.pea_eligible.is_(True))
     if symbols:
         q = select(Stock).where(Stock.symbol.in_(symbols))
     out = []

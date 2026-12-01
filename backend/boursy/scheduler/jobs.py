@@ -246,7 +246,8 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
             u = ctx.user(pf.user_id)
             for pos in open_positions(s, pf):
                 stock = s.get(Stock, pos.stock_id)
-                if quote is None:
+                # At 12:30 Paris the US session has not opened: its quote is yesterday's close.
+                if quote is None or stock.exchange in US_MICS:
                     continue
                 try:
                     q = quote(stock.symbol)

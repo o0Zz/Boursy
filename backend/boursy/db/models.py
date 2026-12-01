@@ -1,5 +1,6 @@
 """Database tables."""
 
+import secrets
 from datetime import date, datetime
 
 from sqlalchemy import (
@@ -20,14 +21,22 @@ from boursy.db.session import Base
 from boursy.timeutil import utcnow
 
 
+def new_session_key() -> str:
+    return secrets.token_hex(16)
+
+
 class User(Base):
     """A login. Each user has their own portfolios, settings and notifications; stocks and prices are shared."""
 
     __tablename__ = "users"
+    # Never reuse the id of a deleted user.
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True)
     password_hash: Mapped[str] = mapped_column(String(256), default="")  # empty: login impossible
+    # Copied into the session cookie at login; a new one (on a password change) ends every session.
+    session_key: Mapped[str] = mapped_column(String(64), default=new_session_key)
     is_admin: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 

@@ -27,7 +27,7 @@ from boursy.strategy.rules import (
 from boursy.strategy.signals import add_signals, entry_rule, strength
 
 # EUR per unit. DKK is pegged to the euro; SEK moves, so its result is approximate.
-BACKTEST_FX = {"EUR": 1.0, "DKK": 1 / 7.46, "SEK": 1 / 11.2, "NOK": 1 / 11.5}
+BACKTEST_FX = {"EUR": 1.0, "DKK": 1 / 7.46, "SEK": 1 / 11.2, "NOK": 1 / 11.5, "USD": 1 / 1.15}
 
 
 @dataclass

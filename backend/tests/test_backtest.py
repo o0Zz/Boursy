@@ -90,3 +90,26 @@ def test_backtest_without_enough_history():
     short = wave(date(2026, 11, 10), n=100)
     with pytest.raises(ValueError, match="history"):
         run_backtest([Instrument("A", "A", "core", "EUR", compute_all(short))], AppSettings(), 1000)
+
+
+@pytest.fixture
+def session(tmp_path):
+    from boursy.db.session import init_db, new_session
+
+    init_db(f"sqlite:///{(tmp_path / 't.db').as_posix()}")
+    s = new_session()
+    yield s
+    s.close()
+
+
+def test_default_backtest_universe_is_the_pea(session):
+    from boursy.backtest.service import load_instruments
+    from boursy.universe.seed import make_stock
+    from tests.helpers import store_bars, uptrend_with_pullback
+
+    for stock in (make_stock("SAN.PA", "Sanofi", "FR", "core"), make_stock("ORCL", "Oracle", "US", "core")):
+        session.add(stock)
+        session.commit()
+        store_bars(session, stock, uptrend_with_pullback(date(2026, 11, 10)))
+    assert [i.symbol for i in load_instruments(session)] == ["SAN.PA"]
+    assert [i.symbol for i in load_instruments(session, ["ORCL"])] == ["ORCL"]  # asked explicitly
