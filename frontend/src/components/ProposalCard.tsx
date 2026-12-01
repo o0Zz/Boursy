@@ -28,7 +28,7 @@ export function useInvalidateTrading() {
 export default function ProposalCard({ p, compact = false, highlight = false }: { p: Proposal; compact?: boolean; highlight?: boolean }) {
   const [fill, setFill] = useState(false);
   const [reject, setReject] = useState(false);
-  const live = p.mode === "live";
+  const live = p.mode !== "paper";
   const pending = p.status === "pending";
 
   return (
@@ -56,6 +56,7 @@ export default function ProposalCard({ p, compact = false, highlight = false }: 
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {p.mode === "paper" && <Badge tone="amber">paper</Badge>}
+            {p.mode === "cto" && <Badge tone="sky">CTO</Badge>}
             {p.side === "buy" && <Badge tone={aiTone[p.ai_status]}><Bot className="h-3 w-3" />{aiLabel[p.ai_status]}</Badge>}
             <Badge tone={statusTone[p.status]}>{p.status}</Badge>
           </div>

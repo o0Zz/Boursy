@@ -5,6 +5,7 @@
 | 08:30 trading days   | Pre-open: AI news check on open positions                           |
 | 12:30 trading days   | Midday: prices of open positions vs stops, large moves, expiring    |
 | 17:45 trading days   | Post-close: bars, FX, paper fills, signals, proposals, equity, push |
+| 22:45 NYSE days      | US post-close: US bars, FX, then the same loop for the CTO portfolio |
 | Saturday 09:00       | Weekly: AI screening, reconciliation reminder, weekly summary       |
 | Every day 03:00      | Database backup                                                     |
 """
@@ -27,7 +28,7 @@ from boursy.data.provider import MarketDataProvider
 from boursy.data.service import last_bar_date, refresh_stocks
 from boursy.db.models import AIReview, EquitySnapshot, JobRun, Portfolio, Position, Proposal, Stock
 from boursy.db.session import new_session, session_scope
-from boursy.market import is_trading_day, refresh_fx
+from boursy.market import US_MICS, is_trading_day, refresh_fx
 from boursy.notifier import Notifier
 from boursy.timeutil import market_today, utcnow
 from boursy.trading.engine import RULE_LABELS, run_day
@@ -84,8 +85,17 @@ class Context:
 # ---------------------------------------------------------------- data
 
 
-def refresh_data(settings: Settings, provider: MarketDataProvider, symbols: list[str] | None = None) -> str:
-    """Download bars for active stocks and held stocks (or the given symbols), then FX rates."""
+def refresh_data(
+    settings: Settings,
+    provider: MarketDataProvider,
+    symbols: list[str] | None = None,
+    us: bool | None = None,
+) -> str:
+    """Download bars for active stocks and held stocks (or the given symbols), then FX rates.
+
+    `us` keeps only the US listings (True) or only the others (False): at the European close the US
+    session is still open, so its bars wait for the US post-close job.
+    """
     if not refresh_lock.acquire(blocking=False):
         raise JobBusy("A data refresh is already running")
     try:
@@ -102,6 +112,8 @@ def refresh_data(settings: Settings, provider: MarketDataProvider, symbols: list
                         .order_by(Stock.symbol)
                     )
                 )
+                if us is not None:
+                    stocks = [s for s in stocks if (s.exchange in US_MICS) == us]
             summary = refresh_stocks(
                 session,
                 stocks,
@@ -123,7 +135,7 @@ def refresh_data(settings: Settings, provider: MarketDataProvider, symbols: list
 
 def proposal_text(session: Session, prop: Proposal, mode: str) -> tuple[str, str]:
     stock = session.get(Stock, prop.stock_id)
-    tag = "[Paper] " if mode == "paper" else ""
+    tag = MODE_TAGS.get(mode, "")
     title = (
         f"{tag}{prop.side.upper()} {prop.qty} {stock.symbol} limit {prop.limit_price:.2f} {stock.currency}"
     )
@@ -140,7 +152,11 @@ def proposal_text(session: Session, prop: Proposal, mode: str) -> tuple[str, str
     return title, "\n".join(lines)
 
 
-def run_trading(settings: Settings, today: date) -> str:
+MODE_TAGS = {"paper": "[Paper] ", "cto": "[CTO] "}
+PEA_MODES = ("paper", "live")
+
+
+def run_trading(settings: Settings, today: date, modes: tuple[str, ...] = PEA_MODES) -> str:
     if not trading_lock.acquire(blocking=False):
         raise JobBusy("The trading loop is already running")
     try:
@@ -148,6 +164,8 @@ def run_trading(settings: Settings, today: date) -> str:
             ctx = Context(settings, s)
             messages = []
             for pf in ensure_portfolios(s, ctx.cfg, today):
+                if pf.mode not in modes:
+                    continue
                 report = run_day(s, pf, ctx.cfg, today, ctx.analyst)
                 messages.append(report.message())
                 if report.kill_switch_triggered:
@@ -160,7 +178,7 @@ def run_trading(settings: Settings, today: date) -> str:
                         "/settings",
                         dedupe_key=f"kill:{pf.id}:{today}",
                     )
-                if pf.mode == "live" or ctx.cfg.notify.paper_proposals:
+                if pf.mode != "paper" or ctx.cfg.notify.paper_proposals:
                     for prop in report.proposals:
                         title, body = proposal_text(s, prop, pf.mode)
                         ctx.notifier.send(
@@ -180,8 +198,17 @@ def post_close(settings: Settings, provider: MarketDataProvider) -> str:
     today = market_today(settings.timezone)
     if not is_trading_day(today):
         return f"{today} is not a trading day, skipped"
-    data = refresh_data(settings, provider)
+    data = refresh_data(settings, provider, us=False)
     return f"{data} || {run_trading(settings, today)}"
+
+
+def post_close_us(settings: Settings, provider: MarketDataProvider) -> str:
+    """After the NYSE close (22:00 Paris): US bars, then the CTO loop. European bars are final by then."""
+    today = market_today(settings.timezone)
+    if not is_trading_day(today, "XNYS"):
+        return f"{today} is not a NYSE trading day, skipped"
+    data = refresh_data(settings, provider, us=True)
+    return f"{data} || {run_trading(settings, today, ('cto',))}"
 
 
 # ---------------------------------------------------------------- midday
@@ -209,7 +236,7 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                 last, prev = q.get("last"), q.get("previous_close")
                 if not last:
                     continue
-                tag = "[Paper] " if pf.mode == "paper" else ""
+                tag = MODE_TAGS.get(pf.mode, "")
                 if last <= pos.stop:
                     alerts += 1
                     ctx.notifier.send(
@@ -237,7 +264,7 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                         f"/stocks/{stock.symbol}",
                         dedupe_key=f"move:{stock.id}:{today}",
                     )
-            if pf.mode == "live":
+            if pf.mode != "paper":
                 for prop in s.scalars(
                     select(Proposal).where(
                         Proposal.portfolio_id == pf.id,
@@ -333,15 +360,16 @@ def weekly_summary(s: Session, ctx: Context, today: date) -> str:
             lines.append(
                 f"  {stock.symbol}: {pos.qty} @ {pos.avg_price:.2f}, now {line['price']:.2f}, P&L {pnl:+.2f} EUR"
             )
-        if pf.mode == "live":
+        if pf.mode != "paper":
+            account = "PEA" if pf.mode == "live" else "CTO"
             ctx.notifier.send(
                 s,
                 "reconciliation",
-                "Weekly check: does Boursy match your PEA?",
+                f"Weekly check: does Boursy match your {account}?",
                 f"Boursy shows {val.cash:.2f} EUR cash and {len(val.lines)} positions. Compare with your broker and "
                 "record any missing trade or cash movement.",
                 "/positions",
-                dedupe_key=f"reconcile:{today}",
+                dedupe_key=f"reconcile:{pf.mode}:{today}",
             )
     cost = ctx.analyst.month_cost(s, "api")
     calls = s.scalar(select(AIReview.id).where(AIReview.created_at >= utcnow() - timedelta(days=7)).limit(1))
@@ -423,6 +451,12 @@ def start_scheduler(settings: Settings, provider: MarketDataProvider) -> Backgro
         "Post-close: data, signals, proposals",
         CronTrigger(hour=17, minute=45, **weekdays),
         lambda: post_close(settings, provider),
+    )
+    add(
+        "post_close_us",
+        "US post-close: data, signals, proposals (CTO)",
+        CronTrigger(hour=22, minute=45, **weekdays),
+        lambda: post_close_us(settings, provider),
     )
     add(
         "weekly",

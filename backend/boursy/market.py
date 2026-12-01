@@ -16,7 +16,8 @@ from boursy.timeutil import utcnow
 log = logging.getLogger(__name__)
 
 # EUR per unit, used until a rate has been downloaded. DKK is pegged to the euro.
-FALLBACK_FX = {"EUR": 1.0, "DKK": 1 / 7.46, "SEK": 1 / 11.2, "NOK": 1 / 11.5}
+FALLBACK_FX = {"EUR": 1.0, "DKK": 1 / 7.46, "SEK": 1 / 11.2, "NOK": 1 / 11.5, "USD": 1 / 1.15}
+US_MICS = frozenset({"XNYS", "XNAS"})
 BINARY_KINDS = {"earnings", "trial", "regulatory"}
 
 
@@ -31,6 +32,11 @@ def is_trading_day(day: date, mic: str = "XPAR") -> bool:
     if ts < cal.first_session or ts > cal.last_session:
         return day.weekday() < 5
     return bool(cal.is_session(ts))
+
+
+def calendar_mic(exchange: str) -> str:
+    """Calendar used for a stock: NYSE for US listings, Euronext Paris for the European ones."""
+    return "XNYS" if exchange in US_MICS else "XPAR"
 
 
 def next_trading_day(day: date, mic: str = "XPAR") -> date:

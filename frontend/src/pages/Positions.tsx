@@ -33,7 +33,7 @@ export default function Positions() {
 
   if (loading) return <Loading />;
   if (!current) return <ErrorBox error="No portfolio enabled" />;
-  const live = mode === "live";
+  const live = mode !== "paper";
 
   return (
     <div className="space-y-5">

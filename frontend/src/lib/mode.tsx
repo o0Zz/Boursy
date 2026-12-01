@@ -17,7 +17,7 @@ const KEY = "boursy.mode";
 function stored(): Mode | null {
   try {
     const v = localStorage.getItem(KEY);
-    return v === "paper" || v === "live" ? v : null;
+    return v === "paper" || v === "live" || v === "cto" ? v : null;
   } catch {
     return null;
   }

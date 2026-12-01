@@ -8,6 +8,7 @@ import { fmtDateTime } from "../lib/format";
 const statusTone = { ok: "emerald", error: "rose", running: "amber" } as const;
 const JOBS = [
   { id: "post_close", label: "Post-close run", hint: "Download, signals, proposals" },
+  { id: "post_close_us", label: "US post-close run", hint: "US stocks, CTO proposals" },
   { id: "trading", label: "Signals only", hint: "No download" },
   { id: "midday", label: "Midday monitor", hint: "Stops and large moves" },
   { id: "pre_open", label: "News check", hint: "AI, open positions" },

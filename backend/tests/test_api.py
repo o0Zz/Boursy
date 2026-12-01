@@ -72,9 +72,13 @@ def test_add_and_patch_stock(auth_client):
         == 409
     )
     bad = auth_client.post(
-        "/api/stocks", json={"symbol": "AAPL", "name": "x", "country": "US", "bucket": "core"}
+        "/api/stocks", json={"symbol": "AAPL.XX", "name": "x", "country": "US", "bucket": "core"}
     )
     assert bad.status_code == 422
+    us = auth_client.post(
+        "/api/stocks", json={"symbol": "AAPL", "name": "x", "country": "US", "bucket": "core"}
+    )
+    assert us.status_code == 201 and us.json()["pea_eligible"] is False  # CTO only
     r = auth_client.patch("/api/stocks/ORP.PA", json={"active": False})
     assert r.json()["active"] is False
 

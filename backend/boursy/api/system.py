@@ -12,6 +12,7 @@ from boursy.db.session import get_db
 from boursy.scheduler.jobs import (
     midday,
     post_close,
+    post_close_us,
     pre_open,
     refresh_data,
     refresh_lock,
@@ -21,6 +22,7 @@ from boursy.scheduler.jobs import (
     weekly,
 )
 from boursy.timeutil import market_today, to_iso_utc, utcnow
+from boursy.trading.portfolio import MODES
 
 public = APIRouter(prefix="/api", tags=["system"])
 router = APIRouter(prefix="/api/system", tags=["system"], dependencies=[Depends(require_user)])
@@ -87,6 +89,7 @@ def refresh(body: RefreshIn, request: Request, background: BackgroundTasks) -> d
 
 JOBS = {
     "post_close": "Post-close: data, signals, proposals",
+    "post_close_us": "US post-close: data, signals, proposals (CTO)",
     "trading": "Signals and proposals only (no download)",
     "midday": "Midday monitor",
     "pre_open": "Pre-open news check (AI)",
@@ -100,14 +103,15 @@ def run_now(job: str, request: Request, background: BackgroundTasks) -> dict:
     settings, provider = request.app.state.settings, request.app.state.provider
     fns = {
         "post_close": lambda: post_close(settings, provider),
-        "trading": lambda: run_trading(settings, market_today(settings.timezone)),
+        "post_close_us": lambda: post_close_us(settings, provider),
+        "trading": lambda: run_trading(settings, market_today(settings.timezone), MODES),
         "midday": lambda: midday(settings, provider),
         "pre_open": lambda: pre_open(settings),
         "weekly": lambda: weekly(settings),
     }
     if job not in fns:
         raise HTTPException(status_code=404, detail=f"Unknown job {job}")
-    if job in ("post_close", "trading") and (trading_lock.locked() or refresh_lock.locked()):
+    if job in ("post_close", "post_close_us", "trading") and (trading_lock.locked() or refresh_lock.locked()):
         raise HTTPException(status_code=409, detail="A data refresh or trading run is already running")
     background.add_task(run_job, f"manual_{job}", fns[job])
     return {"started": True, "job": job}

@@ -33,7 +33,7 @@ export default function Overview() {
     return (
       <Card>
         <Empty icon={<Wallet className="h-6 w-6" />} title="No portfolio enabled">
-          Enable the paper or the live portfolio in <Link className="text-emerald-400" to="/settings">Settings</Link>.
+          Enable the paper, PEA or CTO portfolio in <Link className="text-emerald-400" to="/settings">Settings</Link>.
         </Empty>
       </Card>
     );
@@ -59,7 +59,7 @@ export default function Overview() {
           <div>
             <div className="flex items-center gap-2 text-sm text-slate-400">
               {p.name}
-              <Badge tone={p.mode === "live" ? "emerald" : "amber"}>{p.mode === "live" ? "real money" : "simulation"}</Badge>
+              <Badge tone={p.mode !== "paper" ? "emerald" : "amber"}>{p.mode !== "paper" ? "real money" : "simulation"}</Badge>
             </div>
             <div className="num mt-2 text-4xl font-semibold tracking-tight text-white sm:text-5xl">{fmtEur(p.value)}</div>
             <div className="mt-3 flex flex-wrap gap-2">
@@ -106,7 +106,7 @@ export default function Overview() {
           {(proposals.data ?? []).length === 0 ? (
             <Card>
               <Empty icon={<Inbox className="h-6 w-6" />} title="Nothing to do">
-                New buy and sell proposals appear here after the market close (17:45, Paris time).
+                New buy and sell proposals appear here after the market close (17:45 Paris time, 22:45 for the CTO and its US stocks).
               </Empty>
             </Card>
           ) : (

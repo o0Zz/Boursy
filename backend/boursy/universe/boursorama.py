@@ -30,7 +30,7 @@ MARKET_SUFFIX = (
     ("copenhag", "CO"),
     ("stockholm", "ST"),
     ("helsinki", "HE"),
-    # US listings have no suffix on Yahoo. Not PEA-eligible: the watchlist refuses them, the dashboard takes them.
+    # US listings have no suffix on Yahoo. Not PEA-eligible: only the CTO portfolio trades them.
     ("nyse", ""),
     ("nasdaq", ""),
 )

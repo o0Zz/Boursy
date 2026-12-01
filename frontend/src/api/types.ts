@@ -1,6 +1,6 @@
 export type Bucket = "core" | "growth";
 export type Trend = "up" | "down" | "mixed" | "n/a";
-export type Mode = "paper" | "live";
+export type Mode = "paper" | "live" | "cto";
 
 export interface Snapshot {
   date: string;
@@ -311,6 +311,7 @@ export interface AppSettings {
   strategy: Record<string, number | boolean>;
   risk: Record<string, number>;
   fees: FeeModel;
+  cto_fees: FeeModel;
   ai: {
     backend: "none" | "api" | "subscription";
     screening: AITask;
@@ -329,7 +330,14 @@ export interface AppSettings {
     large_move_core: number;
     large_move_growth: number;
   };
-  portfolios: { paper_enabled: boolean; paper_capital: number; live_enabled: boolean; live_capital: number };
+  portfolios: {
+    paper_enabled: boolean;
+    paper_capital: number;
+    live_enabled: boolean;
+    live_capital: number;
+    cto_enabled: boolean;
+    cto_capital: number;
+  };
 }
 
 export interface SettingsResponse {

@@ -1,4 +1,4 @@
-"""Portfolios (paper / live): overview, positions, equity curve, journal, cash, manual trades."""
+"""Portfolios (paper / PEA live / CTO live): overview, positions, equity curve, journal, cash, manual trades."""
 
 import csv
 import datetime as dt
@@ -327,8 +327,6 @@ def reset(mode: str, body: ResetIn, request: Request, db: Session = Depends(get_
         raise HTTPException(422, f'Type "{mode}" to confirm')
     pf = portfolio_or_404(db, mode)
     cfg = load_app_settings(db)
-    capital = body.capital or (
-        cfg.portfolios.paper_capital if mode == "paper" else cfg.portfolios.live_capital
-    )
+    capital = body.capital or getattr(cfg.portfolios, f"{pf.mode}_capital")
     pf = reset_portfolio(db, pf, capital, today_for(request))
     return {"mode": pf.mode, "cash": pf.cash}

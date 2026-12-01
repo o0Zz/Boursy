@@ -101,7 +101,7 @@ export default function Watchlist() {
       )}
       <PageHeader
         title="Watchlist"
-        subtitle="PEA-eligible European healthcare stocks. Click a row for the chart and the AI research."
+        subtitle="European stocks are traded in the PEA, the others (US listings...) in the CTO. Click a row for the chart and the AI research."
         action={
           <div className="flex flex-wrap items-center gap-2">
             <form
@@ -136,7 +136,7 @@ export default function Watchlist() {
           ) : (
             fromLink.data && (
               <Callout tone="emerald" icon={<CheckCircle2 className="h-4 w-4" />}>
-                Added {fromLink.data.name} ({fromLink.data.symbol}){fromLink.data.pea_eligible ? "" : " – not PEA-eligible"}.
+                Added {fromLink.data.name} ({fromLink.data.symbol}){fromLink.data.pea_eligible ? "" : " – not PEA-eligible: traded in the CTO only"}.
                 Downloading its history.
               </Callout>
             )
@@ -275,13 +275,13 @@ function AddStockModal({ open, onClose }: { open: boolean; onClose: () => void }
     <Modal open={open} onClose={onClose} title="Add a stock">
       <form onSubmit={submit} className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Yahoo symbol" hint="With the exchange suffix: .PA .AS .BR .DE .MI .MC .CO .ST .HE .LS">
+          <Field label="Yahoo symbol" hint="With the exchange suffix: .PA .AS .BR .DE .MI .MC .CO .ST .HE .LS, none for a US stock">
             <Input value={form.symbol} onChange={set("symbol")} placeholder="ALCLS.PA" required />
           </Field>
           <Field label="Name">
             <Input value={form.name} onChange={set("name")} required />
           </Field>
-          <Field label="Country (ISO)" hint="EU/EEA headquarters only (PEA)">
+          <Field label="Country (ISO)" hint="EU/EEA headquarters: PEA. Others: CTO only">
             <Input value={form.country} onChange={set("country")} maxLength={2} required />
           </Field>
           <Field label="Bucket">

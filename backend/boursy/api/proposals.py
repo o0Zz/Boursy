@@ -162,5 +162,5 @@ def reject(proposal_id: int, body: RejectIn, db: Session = Depends(get_db)) -> d
 
 
 @router.get("/fees/estimate")
-def estimate_fee(value: float = Query(gt=0), db: Session = Depends(get_db)) -> dict:
-    return {"value": value, "fee": load_app_settings(db).fees.fee(value)}
+def estimate_fee(value: float = Query(gt=0), mode: str = "live", db: Session = Depends(get_db)) -> dict:
+    return {"value": value, "fee": load_app_settings(db).fees_for(mode).fee(value)}

@@ -1,4 +1,4 @@
-"""Daily trading loop for the paper and live portfolios (spec sections 6 to 9).
+"""Daily trading loop for the paper, PEA and CTO portfolios (spec sections 6 to 9).
 
 Post-close, for each enabled portfolio:
 1. paper only: fill yesterday's proposals and the resting stop orders at today's prices;
@@ -22,6 +22,7 @@ from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock
 from boursy.indicators.core import compute_all
 from boursy.market import (
     bar_on,
+    calendar_mic,
     eur_per_unit,
     next_binary_event,
     next_trading_day,
@@ -40,7 +41,14 @@ from boursy.strategy.rules import (
 )
 from boursy.strategy.signals import add_signals, buy_reasons, entry_rule, row_snapshot, strength
 from boursy.timeutil import utcnow
-from boursy.trading.portfolio import apply_buy, apply_sell, open_positions, snapshot_equity, valuation
+from boursy.trading.portfolio import (
+    apply_buy,
+    apply_sell,
+    is_pea,
+    open_positions,
+    snapshot_equity,
+    valuation,
+)
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +121,7 @@ def process_paper_fills(
             if price is None:
                 continue
             value = prop.qty * price * eur_per_unit(session, stock.currency)
-            fees = cfg.fees.fee(value)
+            fees = cfg.fees_for(pf.mode).fee(value)
             if value + fees > pf.cash:
                 prop.status, prop.note = "cancelled", "Not enough cash at fill time"
                 continue
@@ -130,7 +138,8 @@ def process_paper_fills(
                 continue
             qty = min(prop.qty, pos.qty)
             value = qty * price * eur_per_unit(session, stock.currency)
-            apply_sell(session, pf, pos, qty, price, cfg.fees.fee(value), today, "simulated", prop.rule, prop)
+            fee = cfg.fees_for(pf.mode).fee(value)
+            apply_sell(session, pf, pos, qty, price, fee, today, "simulated", prop.rule, prop)
             report.fills.append(f"sold {qty} {stock.symbol} @ {price:.2f}")
 
     # Resting stop orders, as placed at the broker after each buy.
@@ -144,7 +153,8 @@ def process_paper_fills(
         stock = session.get(Stock, pos.stock_id)
         value = pos.qty * price * eur_per_unit(session, stock.currency)
         qty = pos.qty
-        apply_sell(session, pf, pos, qty, price, cfg.fees.fee(value), today, "simulated", "stop_loss")
+        fee = cfg.fees_for(pf.mode).fee(value)
+        apply_sell(session, pf, pos, qty, price, fee, today, "simulated", "stop_loss")
         for prop in _pending_for_position(session, pos):
             prop.status, prop.note = "cancelled", "Position closed by its stop order"
         report.fills.append(f"stop {qty} {stock.symbol} @ {price:.2f}")
@@ -231,7 +241,7 @@ def propose_sells(session: Session, pf: Portfolio, cfg: AppSettings, today: date
         limit = round(close * (1 - sp.sell_limit_offset), 4)
         reasons = [exit_.reason] + [e.reason for e in ev.exits if e is not exit_]
         note = None
-        if exit_.rule == "stop_loss" and pf.mode == "live":
+        if exit_.rule == "stop_loss" and pf.mode != "paper":
             note = "If your broker stop order already executed, record that fill instead of this order."
         prop = Proposal(
             portfolio_id=pf.id,
@@ -241,13 +251,13 @@ def propose_sells(session: Session, pf: Portfolio, cfg: AppSettings, today: date
             qty=qty,
             limit_price=limit,
             created_on=today,
-            valid_until=next_trading_day(today),
+            valid_until=next_trading_day(today, calendar_mic(stock.exchange)),
             rule=exit_.rule,
             reasons=reasons,
             snapshot={"symbol": stock.symbol, **row_snapshot(row), "raw_close": close},
             ai_status="not_used",
             ai_review_id=thesis.id if thesis else None,
-            expected_fees=cfg.fees.fee(qty * limit * eur_per_unit(session, stock.currency)),
+            expected_fees=cfg.fees_for(pf.mode).fee(qty * limit * eur_per_unit(session, stock.currency)),
             note=note,
         )
         session.add(prop)
@@ -302,6 +312,9 @@ def propose_buys(
     for stock in session.scalars(select(Stock).where(Stock.active.is_(True))):
         if stock.id in held or stock.id in pending_buys:
             continue
+        # PEA first: what the PEA can hold is bought there, the CTO takes the rest (US listings...).
+        if stock.pea_eligible != is_pea(pf.mode):
+            continue
         frame, raw = signal_frame(session, stock, cfg)
         if frame is None or raw.index[-1] != today or not frame["buy_setup"].iloc[-1]:
             continue
@@ -326,7 +339,7 @@ def propose_buys(
         atr = row["atr14"] if row["atr14"] == row["atr14"] else None
         stop = initial_stop(limit, atr, stock.bucket, sp)
         fx = eur_per_unit(session, stock.currency)
-        sizing = size_buy(val.value, free_cash, stock.bucket, limit, stop, fx, cfg.fees, rp)
+        sizing = size_buy(val.value, free_cash, stock.bucket, limit, stop, fx, cfg.fees_for(pf.mode), rp)
         if sizing.qty <= 0:
             report.skipped[sym] = sizing.reason or "sizing"
             continue
@@ -353,7 +366,7 @@ def propose_buys(
             limit_price=limit,
             stop_price=stop,
             created_on=today,
-            valid_until=next_trading_day(today),
+            valid_until=next_trading_day(today, calendar_mic(stock.exchange)),
             rule=entry_rule(row),
             reasons=reasons,
             snapshot={"symbol": sym, **row_snapshot(row), "raw_close": close},
@@ -362,7 +375,7 @@ def propose_buys(
             expected_fees=sizing.fees,
             risk_eur=sizing.risk_eur,
             note="After the buy, place a stop order at the broker at the stop price."
-            if pf.mode == "live"
+            if pf.mode != "paper"
             else None,
         )
         session.add(prop)

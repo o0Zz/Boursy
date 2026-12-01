@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, Bot, CheckCircle2, Coins, RotateCcw, Save, ShieldAlert, SlidersHorizontal, Wallet, XCircle } from "lucide-react";
 import { api, post } from "../api/client";
-import type { AIStatus, AppSettings, SettingsResponse } from "../api/types";
+import type { AIStatus, AppSettings, FeeModel, SettingsResponse } from "../api/types";
 import { Badge, Button, Callout, Card, cx, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, Toggle } from "../components/ui";
 import { useMode } from "../lib/mode";
 
@@ -102,7 +102,7 @@ export default function Settings() {
       {save.isSuccess && !dirty && <Callout tone="emerald" icon={<CheckCircle2 className="h-4 w-4" />}>Saved.</Callout>}
 
       <Section icon={<Wallet className="h-4 w-4" />} title="Portfolios">
-        <div className="grid gap-5 sm:grid-cols-2">
+        <div className="grid gap-5 lg:grid-cols-3">
           <div className="space-y-3 rounded-xl bg-slate-950/40 p-4 ring-1 ring-inset ring-slate-800">
             <Toggle label="Paper portfolio (simulation)" hint="Proposals fill automatically on the next session." checked={draft.portfolios.paper_enabled} onChange={(v) => setSection("portfolios", { ...draft.portfolios, paper_enabled: v })} />
             <Field label="Starting capital (€)" hint="Applied right away while the portfolio has no trade, proposal or extra cash movement. After that, add a deposit in Positions or restart the portfolio below.">
@@ -113,6 +113,12 @@ export default function Settings() {
             <Toggle label="Live PEA portfolio (semi-automatic)" hint="You place the orders at your broker and record the fills." checked={draft.portfolios.live_enabled} onChange={(v) => setSection("portfolios", { ...draft.portfolios, live_enabled: v })} />
             <Field label="Starting capital (€)" hint="Applied right away while the portfolio has no trade, proposal or extra cash movement. After that, add a deposit in Positions or restart the portfolio below.">
               <Input type="number" value={draft.portfolios.live_capital} onChange={(e) => setSection("portfolios", { ...draft.portfolios, live_capital: Number(e.target.value) })} />
+            </Field>
+          </div>
+          <div className="space-y-3 rounded-xl bg-slate-950/40 p-4 ring-1 ring-inset ring-slate-800">
+            <Toggle label="Live CTO portfolio (semi-automatic)" hint="Compte-titres: trades the stocks the PEA cannot hold (US listings...), after the US close." checked={draft.portfolios.cto_enabled} onChange={(v) => setSection("portfolios", { ...draft.portfolios, cto_enabled: v })} />
+            <Field label="Starting capital (€)" hint="Applied right away while the portfolio has no trade, proposal or extra cash movement. After that, add a deposit in Positions or restart the portfolio below.">
+              <Input type="number" value={draft.portfolios.cto_capital} onChange={(e) => setSection("portfolios", { ...draft.portfolios, cto_capital: Number(e.target.value) })} />
             </Field>
           </div>
         </div>
@@ -132,28 +138,12 @@ export default function Settings() {
         <Fields specs={RISK} values={draft.risk} defaults={q.data.defaults.risk} onChange={(v) => setSection("risk", v as AppSettings["risk"])} />
       </Section>
 
-      <Section icon={<Coins className="h-4 w-4" />} title="Fees" subtitle="Per order, capped at 0.5 % on a PEA.">
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Broker preset">
-            <Select value={draft.fees.preset} onChange={(e) => setSection("fees", structuredClone(q.data.fee_presets[e.target.value] ?? draft.fees))}>
-              {Object.keys(q.data.fee_presets).map((k) => (
-                <option key={k} value={k}>{k.replace(/_/g, " ")}</option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Above the last tier">
-            <PctInput value={draft.fees.pct_above} onChange={(v) => setSection("fees", { ...draft.fees, pct_above: v })} />
-          </Field>
-          <Field label="Cap per order">
-            <PctInput value={draft.fees.cap_pct ?? 0} onChange={(v) => setSection("fees", { ...draft.fees, cap_pct: v })} />
-          </Field>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-400">
-          {draft.fees.tiers.map((t, i) => (
-            <Badge key={i}>≤ {t.up_to >= 1e9 ? "any" : `${t.up_to} €`}: {t.fee} €</Badge>
-          ))}
-        </div>
-        <FeeExamples fees={draft.fees} />
+      <Section icon={<Coins className="h-4 w-4" />} title="Fees: PEA" subtitle="Per order, capped at 0.5 % on a PEA. The paper portfolio uses them too.">
+        <FeeEditor fees={draft.fees} presets={q.data.fee_presets} capped onChange={(v) => setSection("fees", v)} />
+      </Section>
+
+      <Section icon={<Coins className="h-4 w-4" />} title="Fees: CTO" subtitle="Per order, no legal cap. Check your broker's grid for US orders and currency exchange.">
+        <FeeEditor fees={draft.cto_fees} presets={q.data.fee_presets} capped={false} onChange={(v) => setSection("cto_fees", v)} />
       </Section>
 
       <AISection draft={draft} setDraft={setDraft} data={q.data} />
@@ -246,7 +236,51 @@ function Fields({
   );
 }
 
-function FeeExamples({ fees }: { fees: AppSettings["fees"] }) {
+function FeeEditor({
+  fees,
+  presets,
+  capped,
+  onChange,
+}: {
+  fees: FeeModel;
+  presets: Record<string, FeeModel>;
+  capped: boolean;
+  onChange: (f: FeeModel) => void;
+}) {
+  const pick = (key: string) => {
+    const preset = structuredClone(presets[key] ?? fees);
+    onChange(capped ? preset : { ...preset, cap_pct: null });
+  };
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Field label="Broker preset">
+          <Select value={fees.preset} onChange={(e) => pick(e.target.value)}>
+            {Object.keys(presets).map((k) => (
+              <option key={k} value={k}>{k.replace(/_/g, " ")}</option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Above the last tier">
+          <PctInput value={fees.pct_above} onChange={(v) => onChange({ ...fees, pct_above: v })} />
+        </Field>
+        {capped && (
+          <Field label="Cap per order">
+            <PctInput value={fees.cap_pct ?? 0} onChange={(v) => onChange({ ...fees, cap_pct: v })} />
+          </Field>
+        )}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-400">
+        {fees.tiers.map((t, i) => (
+          <Badge key={i}>≤ {t.up_to >= 1e9 ? "any" : `${t.up_to} €`}: {t.fee} €</Badge>
+        ))}
+      </div>
+      <FeeExamples fees={fees} />
+    </>
+  );
+}
+
+function FeeExamples({ fees }: { fees: FeeModel }) {
   const fee = (v: number) => {
     let f: number | null = null;
     for (const t of [...fees.tiers].sort((a, b) => a.up_to - b.up_to)) if (v <= t.up_to) { f = t.fee; break; }

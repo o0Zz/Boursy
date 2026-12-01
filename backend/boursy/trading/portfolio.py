@@ -1,4 +1,7 @@
-"""Portfolios, positions, fills and valuation (paper and live).
+"""Portfolios, positions, fills and valuation.
+
+Three portfolios at most: "paper" simulates the PEA, "live" is the real PEA and "cto" the real
+compte-titres ordinaire. Both real ones are semi-automatic: the user places the orders and records fills.
 
 Cash and P&L are in EUR. Prices, limits and stops are in the stock's own currency, converted with
 the EUR rate at the time of the fill.
@@ -23,12 +26,21 @@ from boursy.db.models import (
 from boursy.market import eur_per_unit, last_bar
 from boursy.timeutil import utcnow
 
-MODES = ("paper", "live")
-NAMES = {"paper": "Paper (simulation)", "live": "PEA (live)"}
+MODES = ("paper", "live", "cto")
+NAMES = {"paper": "Paper (simulation)", "live": "PEA (live)", "cto": "CTO (live)"}
 
 
 class TradingError(ValueError):
     pass
+
+
+def is_pea(mode: str) -> bool:
+    """The paper portfolio follows the PEA rules, since it simulates it."""
+    return mode != "cto"
+
+
+def may_hold(mode: str, stock: Stock) -> bool:
+    return not is_pea(mode) or stock.pea_eligible
 
 
 def get_portfolio(session: Session, mode: str) -> Portfolio | None:
@@ -80,6 +92,7 @@ def ensure_portfolios(session: Session, cfg: AppSettings, today: date) -> list[P
     for mode, enabled, capital in (
         ("paper", cfg.portfolios.paper_enabled, cfg.portfolios.paper_capital),
         ("live", cfg.portfolios.live_enabled, cfg.portfolios.live_capital),
+        ("cto", cfg.portfolios.cto_enabled, cfg.portfolios.cto_capital),
     ):
         pf = get_portfolio(session, mode)
         if pf is not None:
@@ -164,6 +177,8 @@ def apply_buy(
 ) -> Position:
     if qty <= 0 or price <= 0 or fees < 0:
         raise TradingError("Quantity and price must be positive, fees not negative")
+    if not may_hold(pf.mode, stock):
+        raise TradingError(f"{stock.symbol} is not PEA-eligible: record it in the CTO portfolio")
     fx = eur_per_unit(session, stock.currency)
     cost = qty * price * fx + fees
     pos = session.scalar(

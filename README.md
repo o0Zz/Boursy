@@ -15,6 +15,9 @@ Current state: **M1 to M6** implemented.
 - **Paper portfolio:** proposals fill automatically at the next session; resting stop orders.
 - **Live PEA portfolio (semi-automatic):** proposals, push and email, fill confirmation (partial
   fills), rejection, manual trades, cash movements, stop edits, journal with CSV export.
+- **Live CTO portfolio (semi-automatic):** same workflow for a compte-titres ordinaire. It buys
+  the watchlist stocks the PEA cannot hold (US listings...), runs after the US close, has its own fee
+  grid without the PEA cap, and may hold any stock recorded by hand.
 - **AI analyst (Claude):** weekly screening, signal review before each buy, pre-open news check on
   open positions, event extraction. Backends: Anthropic API (monthly USD budget) or the user's own
   Claude subscription through Claude Code (daily call cap).
@@ -121,7 +124,8 @@ npm run dev
 |---|---|
 | 08:30 trading days | AI news check on open positions (when AI is on) |
 | 12:30 trading days | Open positions vs stops, large moves, proposals expiring today |
-| 17:45 trading days | Download bars and FX, paper fills, sell and buy proposals, equity snapshot, notifications |
+| 17:45 trading days | Download bars (European stocks) and FX, paper fills, PEA sell and buy proposals, equity snapshot, notifications |
+| 22:45 NYSE trading days | Same for the CTO portfolio, after downloading the US stocks |
 | Saturday 09:00 | AI screening of the watchlist, reconciliation reminder (live), weekly summary email |
 | Every day 03:00 | SQLite backup to `/data/backups` (14 kept) |
 | On startup, if a stock has no data | Initial history download (6 years) |

@@ -32,7 +32,7 @@ export default function Proposals() {
     <div>
       <PageHeader
         title="Proposals"
-        subtitle={mode === "live" ? "Place the order in your PEA, then record the fill here." : "Paper proposals fill automatically at the next session."}
+        subtitle={mode === "paper" ? "Paper proposals fill automatically at the next session." : `Place the order in your ${mode === "cto" ? "CTO" : "PEA"}, then record the fill here.`}
         action={
           <Tabs
             value={tab}

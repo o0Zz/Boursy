@@ -53,7 +53,7 @@ function Logo() {
 function ModeSwitch() {
   const { mode, setMode, portfolios } = useMode();
   if (portfolios.length === 0) return null;
-  const label: Record<Mode, string> = { paper: "Paper", live: "PEA live" };
+  const label: Record<Mode, string> = { paper: "Paper", live: "PEA live", cto: "CTO live" };
   return (
     <div className="inline-flex rounded-lg bg-slate-900 p-0.5 ring-1 ring-inset ring-slate-800">
       {portfolios.map((p) => (
@@ -63,13 +63,13 @@ function ModeSwitch() {
           className={cx(
             "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors",
             mode === p.mode
-              ? p.mode === "live"
+              ? p.mode !== "paper"
                 ? "bg-emerald-500 text-emerald-950"
                 : "bg-amber-400 text-amber-950"
               : "text-slate-400 hover:text-white",
           )}
         >
-          {p.mode === "live" && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+          {p.mode !== "paper" && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
           {label[p.mode]}
         </button>
       ))}

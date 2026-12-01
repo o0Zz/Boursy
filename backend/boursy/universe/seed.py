@@ -1,5 +1,7 @@
 """Initial healthcare universe (PEA-eligible EU/EEA companies), using Yahoo Finance symbols.
 
+Stocks added later may be US listings (no Yahoo suffix): only the CTO portfolio trades those.
+
 Buckets: "core" = large, established companies; "growth" = small/mid caps and biotech exposed to
 binary events (trial readouts, regulator decisions). Buckets are defaults and editable in the dashboard.
 """
@@ -29,6 +31,8 @@ SUFFIX_EXCHANGE = {
     "ST": ("XSTO", "SEK"),
     "HE": ("XHEL", "EUR"),
 }
+# Yahoo writes US listings without a suffix. Not PEA-eligible: only the CTO portfolio trades them.
+US_EXCHANGES = ("XNYS", "XNAS")
 
 
 @dataclass(frozen=True)
@@ -72,18 +76,23 @@ SEED: tuple[SeedStock, ...] = (
 
 
 def exchange_for(symbol: str) -> tuple[str, str]:
-    suffix = symbol.rsplit(".", 1)[-1].upper() if "." in symbol else ""
+    """(MIC, currency) from the Yahoo symbol; no suffix means a US listing (NYSE by default)."""
+    if "." not in symbol:
+        return "XNYS", "USD"
+    suffix = symbol.rsplit(".", 1)[-1].upper()
     if suffix not in SUFFIX_EXCHANGE:
         raise ValueError(
-            f"Unsupported exchange suffix for {symbol!r}; expected one of {sorted(SUFFIX_EXCHANGE)}"
+            f"Unsupported exchange suffix for {symbol!r}; expected none (US) or one of {sorted(SUFFIX_EXCHANGE)}"
         )
     return SUFFIX_EXCHANGE[suffix]
 
 
-def make_stock(symbol: str, name: str, country: str, bucket: str) -> Stock:
+def make_stock(symbol: str, name: str, country: str, bucket: str, exchange: str | None = None) -> Stock:
+    """`exchange` overrides the MIC guessed from the symbol (XNAS for a Nasdaq listing)."""
     if bucket not in ("core", "growth"):
         raise ValueError("bucket must be 'core' or 'growth'")
-    exchange, currency = exchange_for(symbol)
+    guessed, currency = exchange_for(symbol)
+    exchange = exchange or guessed
     country = country.upper()
     return Stock(
         symbol=symbol.upper(),
@@ -92,7 +101,7 @@ def make_stock(symbol: str, name: str, country: str, bucket: str) -> Stock:
         exchange=exchange,
         currency=currency,
         bucket=bucket,
-        pea_eligible=country in PEA_COUNTRIES,
+        pea_eligible=country in PEA_COUNTRIES and exchange not in US_EXCHANGES,
         active=True,
     )
 

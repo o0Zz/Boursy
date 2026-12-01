@@ -146,15 +146,14 @@ def add_stock_from_link(body: LinkIn, request: Request, db: Session = Depends(ge
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if db.scalar(select(Stock).where(Stock.symbol == symbol)):
         raise HTTPException(status_code=409, detail=f"{listing.name} ({symbol}) is already in the watchlist")
+    bucket = "core" if listing.is_tracker else "growth"
+    exchange = "XNAS" if "nasdaq" in listing.market.lower() else None
     try:
-        stock = make_stock(symbol, listing.name, listing.country, "core" if listing.is_tracker else "growth")
-    except ValueError as exc:  # e.g. a US listing: fine on the dashboard, not in the PEA watchlist
-        raise HTTPException(
-            status_code=422,
-            detail=f"{listing.name} is listed on {listing.market}: the watchlist only takes European "
-            "listings (PEA). Add it on the Dashboard to follow its chart.",
-        ) from exc
-    stock.pea_eligible = listing.pea_eligible
+        stock = make_stock(symbol, listing.name, listing.country, bucket, exchange)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Boursorama knows the eligible accounts; a US listing is never PEA-eligible.
+    stock.pea_eligible = listing.pea_eligible and stock.currency != "USD"
 
     today = utcnow().date()
     try:

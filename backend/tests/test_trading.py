@@ -3,12 +3,12 @@ from datetime import date
 import pytest
 from sqlalchemy import select
 
-from boursy.appconfig import AppSettings, save_app_settings
+from boursy.appconfig import AppSettings, load_app_settings, save_app_settings
 from boursy.db.models import AIReview, EquitySnapshot, Position, Proposal, Trade
 from boursy.db.session import init_db, new_session
 from boursy.scheduler.jobs import run_trading
 from boursy.trading.engine import run_day
-from boursy.trading.portfolio import ensure_portfolios, get_portfolio, valuation
+from boursy.trading.portfolio import TradingError, apply_buy, ensure_portfolios, get_portfolio, valuation
 from boursy.universe.seed import make_stock
 from tests.helpers import add_bar, store_bars, uptrend_with_pullback
 
@@ -264,3 +264,50 @@ def test_new_starting_capital_applies_until_first_use(session):
     cfg.portfolios.paper_capital = 500
     ensure_portfolios(session, cfg, D2)
     assert pf.cash == 10_000  # used portfolio: change it with a cash movement or a restart
+
+
+def test_cto_takes_what_the_pea_cannot_hold(session):
+    cfg = AppSettings.model_validate(
+        {
+            "portfolios": {
+                "paper_capital": 10_000,
+                "live_enabled": True,
+                "live_capital": 10_000,
+                "cto_enabled": True,
+                "cto_capital": 10_000,
+            }
+        }
+    )
+    save_app_settings(session, cfg)
+    san = make_stock("SAN.PA", "Sanofi", "FR", "core")
+    orcl = make_stock("ORCL", "Oracle", "US", "core")
+    session.add_all([san, orcl])
+    session.commit()
+    assert (orcl.exchange, orcl.currency, orcl.pea_eligible) == ("XNYS", "USD", False)
+    for stock in (san, orcl):
+        store_bars(session, stock, uptrend_with_pullback(D0))
+    pfs = {pf.mode: pf for pf in ensure_portfolios(session, cfg, D0)}
+    assert set(pfs) == {"paper", "live", "cto"}
+
+    live = run_day(session, pfs["live"], cfg, D0)
+    cto = run_day(session, pfs["cto"], cfg, D0)
+    assert [p.snapshot["symbol"] for p in live.proposals] == ["SAN.PA"]
+    assert [p.snapshot["symbol"] for p in cto.proposals] == ["ORCL"]
+    assert cto.proposals[0].note.startswith("After the buy")
+    assert cfg.fees_for("cto").cap_pct is None and cfg.fees_for("live").cap_pct == 0.005
+
+    with pytest.raises(TradingError, match="not PEA-eligible"):
+        apply_buy(session, pfs["live"], orcl, 1, 100, 0, D1, "manual", 90)
+    apply_buy(session, pfs["cto"], san, 1, 100, 0, D1, "manual", 90)  # a CTO may hold anything
+
+
+def test_post_close_runs_pea_then_us_job_runs_cto(auth_client, settings):
+    from boursy.scheduler.jobs import PEA_MODES, run_trading
+
+    s = new_session()
+    cfg = load_app_settings(s)
+    cfg.portfolios.cto_enabled = True
+    save_app_settings(s, cfg)
+    s.close()
+    assert "cto" not in run_trading(settings, D0, PEA_MODES)
+    assert run_trading(settings, D0, ("cto",)).startswith("cto:")

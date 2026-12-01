@@ -1,4 +1,4 @@
-"""Settings edited in the dashboard: strategy, risk rules, fee model, AI, notifications, portfolios.
+"""Settings edited in the dashboard: strategy, risk rules, fee models, AI, notifications, portfolios.
 
 Stored as one JSON document in the `app_config` table. Missing keys take the defaults below, so a new
 parameter needs no data migration. Secrets (API keys, SMTP password) stay in environment variables.
@@ -69,7 +69,9 @@ class FeeModel(BaseModel):
     tiers: list[FeeTier] = Field(default_factory=lambda: [FeeTier(up_to=500, fee=1.99)])
     pct_above: float = Field(0.006, ge=0, le=0.05, description="Percentage above the last tier")
     min_fee: float = Field(0, ge=0)
-    cap_pct: float | None = Field(0.005, ge=0, le=0.05, description="PEA legal cap per order (0.5 %)")
+    cap_pct: float | None = Field(
+        0.005, ge=0, le=0.05, description="PEA legal cap per order (0.5 %); none on a CTO"
+    )
 
     def fee(self, value: float) -> float:
         """Fee in EUR for one order of `value` EUR."""
@@ -104,6 +106,12 @@ FEE_PRESETS: dict[str, FeeModel] = {
     ),
     "trade_republic": FeeModel(preset="trade_republic", tiers=[FeeTier(up_to=1e12, fee=1.0)], pct_above=0),
 }
+
+
+def cto_fee_default() -> FeeModel:
+    """Same broker grid as the PEA, without the PEA legal cap."""
+    return FEE_PRESETS["boursobank_decouverte"].model_copy(deep=True, update={"cap_pct": None})
+
 
 Backend = Literal["none", "api", "subscription"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
@@ -140,6 +148,8 @@ class PortfolioParams(BaseModel):
     paper_capital: float = Field(200, gt=0)
     live_enabled: bool = False
     live_capital: float = Field(200, gt=0)
+    cto_enabled: bool = False
+    cto_capital: float = Field(1000, gt=0)
 
 
 ChartRange = Literal["1d", "2d", "3d", "1w", "2w", "1m", "2m", "6m", "1y", "2y"]
@@ -161,10 +171,15 @@ class AppSettings(BaseModel):
     strategy: StrategyParams = Field(default_factory=StrategyParams)
     risk: RiskParams = Field(default_factory=RiskParams)
     fees: FeeModel = Field(default_factory=lambda: FEE_PRESETS["boursobank_decouverte"].model_copy())
+    cto_fees: FeeModel = Field(default_factory=cto_fee_default)
     ai: AIParams = Field(default_factory=AIParams)
     notify: NotifyParams = Field(default_factory=NotifyParams)
     portfolios: PortfolioParams = Field(default_factory=PortfolioParams)
     dashboard: DashboardParams = Field(default_factory=DashboardParams)
+
+    def fees_for(self, mode: str) -> FeeModel:
+        """The CTO has its own fee grid; the paper portfolio simulates the PEA."""
+        return self.cto_fees if mode == "cto" else self.fees
 
 
 def load_app_settings(session: Session) -> AppSettings:

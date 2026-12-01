@@ -56,7 +56,10 @@ def test_resolve_symbol_and_link(auth_client, monkeypatch):
     assert r.json() == {"symbol": "ORCL", "name": "Oracle"}
 
 
-def test_us_link_refused_by_watchlist(auth_client, monkeypatch):
+def test_us_link_added_for_the_cto(auth_client, monkeypatch):
     monkeypatch.setattr(boursorama, "fetch_page", lambda url: ORACLE)
     r = auth_client.post("/api/stocks/from-link", json={"url": "https://www.boursorama.com/cours/ORCL/"})
-    assert r.status_code == 422 and "NYSE" in r.json()["detail"]
+    assert r.status_code == 201, r.text
+    stock = r.json()
+    assert (stock["symbol"], stock["exchange"], stock["currency"]) == ("ORCL", "XNYS", "USD")
+    assert stock["pea_eligible"] is False
