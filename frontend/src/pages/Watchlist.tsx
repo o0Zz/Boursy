@@ -1,10 +1,10 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Search } from "lucide-react";
+import { CheckCircle2, Link2, Plus, Search } from "lucide-react";
 import { api, patch, post } from "../api/client";
 import type { Bucket, Stock } from "../api/types";
-import { Badge, BucketBadge, Button, Card, cx, ErrorBox, Field, Input, Loading, Modal, PageHeader, ScoreBadge, Select, Tabs, TrendBadge } from "../components/ui";
+import { Badge, BucketBadge, Button, Callout, Card, cx, ErrorBox, Field, Input, Loading, Modal, PageHeader, ScoreBadge, Select, Tabs, TrendBadge } from "../components/ui";
 import { changeClass, fmtNum, fmtPct, fmtPrice, fmtShortDate } from "../lib/format";
 
 type Filter = "all" | Bucket | "uptrend" | "inactive";
@@ -17,7 +17,42 @@ export default function Watchlist() {
   const [sort, setSort] = useState<Sort>("name");
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
+  const [link, setLink] = useState("");
+  const [dragging, setDragging] = useState(false);
   const stocks = useQuery({ queryKey: ["stocks"], queryFn: () => api<Stock[]>("/stocks") });
+
+  const fromLink = useMutation({
+    mutationFn: async (url: string) => {
+      const stock = await post<Stock>("/stocks/from-link", { url });
+      // A refresh already running answers 409; the nightly refresh then downloads the history.
+      await post("/system/refresh", { symbols: [stock.symbol] }).catch(() => undefined);
+      return stock;
+    },
+    onSuccess: () => {
+      setLink("");
+      qc.invalidateQueries({ queryKey: ["stocks"] });
+    },
+  });
+  const addLink = (text: string) => {
+    const url = text.trim();
+    if (url && !fromLink.isPending) fromLink.mutate(url);
+  };
+  const onPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData("text");
+    if (/boursorama|boursobank/i.test(text)) {
+      e.preventDefault();
+      setLink(text.trim());
+      addLink(text);
+    }
+  };
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    // text/uri-list may hold several links and "#" comment lines; take the first link.
+    const raw = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
+    const url = raw.split(/\r?\n/).find((l) => l.trim() && !l.startsWith("#"));
+    if (url) addLink(url);
+  };
 
   const toggle = useMutation({
     mutationFn: (s: Stock) => patch<Stock>(`/stocks/${s.symbol}`, { active: !s.active }),
@@ -46,16 +81,68 @@ export default function Watchlist() {
   if (stocks.error) return <ErrorBox error={stocks.error} />;
 
   return (
-    <div>
+    <div
+      className="relative"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={onDrop}
+    >
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center rounded-xl border-2 border-dashed border-sky-400/70 bg-slate-950/70 pt-32">
+          <div className="flex items-center gap-2 text-sm font-medium text-sky-200">
+            <Link2 className="h-5 w-5" /> Drop a Boursorama link to add the stock
+          </div>
+        </div>
+      )}
       <PageHeader
         title="Watchlist"
         subtitle="PEA-eligible European healthcare stocks. Click a row for the chart and the AI research."
         action={
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            <Plus className="h-4 w-4" /> Add stock
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                addLink(link);
+              }}
+              className="relative w-72 max-w-full"
+            >
+              <Link2 className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-500" />
+              <Input
+                placeholder="Paste or drop a Boursorama link"
+                value={link}
+                onChange={(e) => setLink(e.target.value)}
+                onPaste={onPaste}
+                disabled={fromLink.isPending}
+                className="pl-8"
+              />
+            </form>
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> Add stock
+            </Button>
+          </div>
         }
       />
+      {(fromLink.isPending || fromLink.error || fromLink.data) && (
+        <div className="mb-4">
+          {fromLink.isPending ? (
+            <Callout tone="sky" icon={<Link2 className="h-4 w-4" />}>Reading the Boursorama page…</Callout>
+          ) : fromLink.error ? (
+            <ErrorBox error={fromLink.error} />
+          ) : (
+            fromLink.data && (
+              <Callout tone="emerald" icon={<CheckCircle2 className="h-4 w-4" />}>
+                Added {fromLink.data.name} ({fromLink.data.symbol}){fromLink.data.pea_eligible ? "" : " – not PEA-eligible"}.
+                Downloading its history.
+              </Callout>
+            )
+          )}
+        </div>
+      )}
       <Card padded={false}>
         <div className="flex flex-wrap items-center gap-3 p-4">
           <Tabs

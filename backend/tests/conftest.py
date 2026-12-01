@@ -1,6 +1,6 @@
 import os
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +28,17 @@ class FakeProvider:
     def __init__(self, fail: set[str] | None = None):
         self.fail = fail or set()
         self.calls: list[tuple[str, date, date]] = []
+
+    def chart_closes(self, symbol: str, start: datetime, interval: str) -> pd.Series:
+        """Weekday bars from 09:00 to 17:30 for intraday intervals, one per weekday for "1d"."""
+        if symbol in self.fail:
+            raise DataError(f"{symbol}: boom")
+        if interval == "1d":
+            stamps = pd.bdate_range(start.date(), date.today())
+        else:
+            stamps = pd.date_range(start, datetime.now(), freq=interval.replace("m", "min"))
+            stamps = stamps[(stamps.day_of_week < 5) & (stamps.hour >= 9) & (stamps.hour < 17)]
+        return pd.Series([100 + (ts.toordinal() % 7) + ts.hour * 0.1 for ts in stamps], index=stamps)
 
     def daily_bars(self, symbol: str, start: date, end: date) -> pd.DataFrame:
         self.calls.append((symbol, start, end))

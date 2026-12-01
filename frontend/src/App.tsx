@@ -15,6 +15,7 @@ import Settings from "./pages/Settings";
 import StockDetail from "./pages/StockDetail";
 import System from "./pages/System";
 import Watchlist from "./pages/Watchlist";
+import Dashboard from "./pages/Dashboard";
 
 export default function App() {
   const qc = useQueryClient();
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="proposals" element={<Proposals />} />
           <Route path="positions" element={<Positions />} />
           <Route path="watchlist" element={<Watchlist />} />
+          <Route path="dashboard" element={<Dashboard />} />
           <Route path="stocks/:symbol" element={<StockDetail />} />
           <Route path="journal" element={<Journal />} />
           <Route path="backtest" element={<Backtest />} />

@@ -120,6 +120,8 @@ def put_settings(body: dict, request: Request, db: Session = Depends(get_db)) ->
     except ValidationError as exc:
         err = exc.errors()[0]
         raise HTTPException(422, f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}") from exc
+    # The Dashboard page owns this section; a stale Settings form must not overwrite it.
+    cfg.dashboard = load_app_settings(db).dashboard
     save_app_settings(db, cfg)
     ensure_portfolios(db, cfg, market_today(request.app.state.settings.timezone))
     return get_settings(request, db)

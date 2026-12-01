@@ -1,19 +1,22 @@
 """Stock universe, bars and indicators."""
 
 import math
+from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from boursy.api.auth import require_user
+from boursy.data.provider import DataError
 from boursy.data.service import load_bars
 from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock, StockEvent, Trade
 from boursy.db.session import get_db
 from boursy.indicators.core import INDICATOR_COLUMNS, compute_all, snapshot, trend_label
 from boursy.timeutil import to_iso_utc, utcnow
+from boursy.universe import boursorama
 from boursy.universe.seed import make_stock
 
 router = APIRouter(prefix="/api/stocks", tags=["stocks"], dependencies=[Depends(require_user)])
@@ -124,6 +127,36 @@ def add_stock(body: StockIn, db: Session = Depends(get_db)) -> dict:
         stock = make_stock(body.symbol, body.name, body.country, body.bucket)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.add(stock)
+    db.commit()
+    return stock_out(stock)
+
+
+class LinkIn(BaseModel):
+    url: str = Field(min_length=10, max_length=500)
+
+
+@router.post("/from-link", status_code=201)
+def add_stock_from_link(body: LinkIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Add a stock from a Boursorama / BoursoBank quote link."""
+    try:
+        listing = boursorama.resolve(body.url)
+        symbol = listing.yahoo_symbol
+    except boursorama.LinkError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if db.scalar(select(Stock).where(Stock.symbol == symbol)):
+        raise HTTPException(status_code=409, detail=f"{listing.name} ({symbol}) is already in the watchlist")
+    try:
+        stock = make_stock(symbol, listing.name, listing.country, "core" if listing.is_tracker else "growth")
+    except ValueError as exc:  # e.g. a US listing: fine on the dashboard, not in the PEA watchlist
+        raise HTTPException(status_code=422, detail=f"{listing.name} ({listing.market}): {exc}") from exc
+    stock.pea_eligible = listing.pea_eligible
+
+    today = utcnow().date()
+    try:
+        request.app.state.provider.daily_bars(symbol, today - timedelta(days=14), today)
+    except DataError as exc:
+        raise HTTPException(status_code=422, detail=f"No Yahoo data for {symbol}: {exc}") from exc
     db.add(stock)
     db.commit()
     return stock_out(stock)

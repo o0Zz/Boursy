@@ -142,6 +142,21 @@ class PortfolioParams(BaseModel):
     live_capital: float = Field(200, gt=0)
 
 
+ChartRange = Literal["1d", "2d", "3d", "1w", "2w", "1m", "2m", "6m", "1y", "2y"]
+
+
+class DashboardItem(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32, description="Yahoo symbol, any market")
+    name: str = Field(min_length=1, max_length=128)
+
+
+class DashboardParams(BaseModel):
+    """Charts page: the stocks shown and the selected time range. Saved from the Dashboard page only."""
+
+    items: list[DashboardItem] = Field(default_factory=list, max_length=40)
+    range: ChartRange = "1m"
+
+
 class AppSettings(BaseModel):
     strategy: StrategyParams = Field(default_factory=StrategyParams)
     risk: RiskParams = Field(default_factory=RiskParams)
@@ -149,6 +164,7 @@ class AppSettings(BaseModel):
     ai: AIParams = Field(default_factory=AIParams)
     notify: NotifyParams = Field(default_factory=NotifyParams)
     portfolios: PortfolioParams = Field(default_factory=PortfolioParams)
+    dashboard: DashboardParams = Field(default_factory=DashboardParams)
 
 
 def load_app_settings(session: Session) -> AppSettings:

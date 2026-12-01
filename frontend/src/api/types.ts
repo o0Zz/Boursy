@@ -381,3 +381,25 @@ export interface StockEvent {
   binary: boolean;
   source: "manual" | "ai";
 }
+
+export type ChartRange = "1d" | "2d" | "3d" | "1w" | "2w" | "1m" | "2m" | "6m" | "1y" | "2y";
+
+export interface DashboardItem {
+  symbol: string;
+  name: string;
+}
+
+export interface Dashboard {
+  items: DashboardItem[];
+  range: ChartRange;
+}
+
+export interface ChartData {
+  symbol: string;
+  range: ChartRange;
+  interval: string;
+  /** Unix seconds of the exchange-local time, read as UTC. */
+  points: { time: number; value: number }[];
+  last: number;
+  change_pct: number | null;
+}

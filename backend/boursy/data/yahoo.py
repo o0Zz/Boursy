@@ -1,7 +1,7 @@
 """Yahoo Finance provider (free, unofficial, ~15 min delayed)."""
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import yfinance as yf
@@ -49,6 +49,24 @@ class YahooProvider:
         df["adj_close"] = df["adj_close"].fillna(df["close"])
         df["volume"] = df["volume"].fillna(0).astype("int64")
         return df
+
+    def chart_closes(self, symbol: str, start: datetime, interval: str) -> pd.Series:
+        """Close prices since `start` at `interval` (5m, 15m, 30m, 60m, 1d), for charts only.
+
+        Indexed by naive timestamps in the exchange's local time, so a chart shows local market hours.
+        Yahoo keeps 5m-30m bars for 60 days and hourly bars for 730 days.
+        """
+        try:
+            raw = yf.Ticker(symbol).history(
+                start=start, interval=interval, auto_adjust=False, actions=False, raise_errors=True
+            )
+        except Exception as exc:
+            raise DataError(f"{symbol}: {exc}") from exc
+        if raw is None or raw.empty:
+            raise DataError(f"{symbol}: no data returned")
+        closes = raw["Close"].dropna()
+        closes.index = closes.index.tz_localize(None)
+        return closes[~closes.index.duplicated(keep="last")].sort_index()
 
     def fx_rate(self, currency: str) -> float:
         """EUR per unit of `currency` (Yahoo quotes EURDKK=X as DKK per EUR)."""

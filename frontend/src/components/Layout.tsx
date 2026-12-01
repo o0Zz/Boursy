@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BookOpen,
+  ChartLine,
   Briefcase,
   FlaskConical,
   Inbox,
@@ -25,6 +26,7 @@ const NAV = [
   { to: "/proposals", label: "Proposals", icon: Inbox },
   { to: "/positions", label: "Positions", icon: Briefcase },
   { to: "/watchlist", label: "Watchlist", icon: Telescope },
+  { to: "/dashboard", label: "Dashboard", icon: ChartLine },
   { to: "/journal", label: "Journal", icon: BookOpen },
   { to: "/backtest", label: "Backtest", icon: FlaskConical },
   { to: "/settings", label: "Settings", icon: Settings },
