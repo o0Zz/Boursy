@@ -105,13 +105,13 @@ export default function Settings() {
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="space-y-3 rounded-xl bg-slate-950/40 p-4 ring-1 ring-inset ring-slate-800">
             <Toggle label="Paper portfolio (simulation)" hint="Proposals fill automatically on the next session." checked={draft.portfolios.paper_enabled} onChange={(v) => setSection("portfolios", { ...draft.portfolios, paper_enabled: v })} />
-            <Field label="Starting capital (€)" hint="Used when the portfolio is created or reset.">
+            <Field label="Starting capital (€)" hint="Applied right away while the portfolio has no trade, proposal or extra cash movement. After that, add a deposit in Positions or restart the portfolio below.">
               <Input type="number" value={draft.portfolios.paper_capital} onChange={(e) => setSection("portfolios", { ...draft.portfolios, paper_capital: Number(e.target.value) })} />
             </Field>
           </div>
           <div className="space-y-3 rounded-xl bg-slate-950/40 p-4 ring-1 ring-inset ring-slate-800">
             <Toggle label="Live PEA portfolio (semi-automatic)" hint="You place the orders at your broker and record the fills." checked={draft.portfolios.live_enabled} onChange={(v) => setSection("portfolios", { ...draft.portfolios, live_enabled: v })} />
-            <Field label="Starting capital (€)">
+            <Field label="Starting capital (€)" hint="Applied right away while the portfolio has no trade, proposal or extra cash movement. After that, add a deposit in Positions or restart the portfolio below.">
               <Input type="number" value={draft.portfolios.live_capital} onChange={(e) => setSection("portfolios", { ...draft.portfolios, live_capital: Number(e.target.value) })} />
             </Field>
           </div>

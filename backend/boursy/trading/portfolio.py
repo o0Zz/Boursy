@@ -44,17 +44,49 @@ def create_portfolio(session: Session, mode: str, capital: float, today: date) -
     return pf
 
 
+def is_untouched(session: Session, pf: Portfolio) -> bool:
+    """True while the portfolio has no trade, position, proposal or cash movement besides its start."""
+    for model in (Trade, Position, Proposal):
+        if session.scalar(select(func.count(model.id)).where(model.portfolio_id == pf.id)):
+            return False
+    moves = session.scalar(select(func.count(CashMovement.id)).where(CashMovement.portfolio_id == pf.id))
+    return moves <= 1
+
+
+def apply_starting_capital(session: Session, pf: Portfolio, capital: float) -> bool:
+    """Set a new starting capital on an untouched portfolio; return True when it changed."""
+    if pf.cash == capital or not is_untouched(session, pf):
+        return False
+    pf.cash = pf.peak_value = capital
+    start = session.scalar(select(CashMovement).where(CashMovement.portfolio_id == pf.id))
+    if start is None:
+        session.add(
+            CashMovement(portfolio_id=pf.id, amount=capital, on=pf.started_on, note="Starting capital")
+        )
+    else:
+        start.amount = capital
+    # The curve so far only shows the old capital, flat.
+    session.execute(delete(EquitySnapshot).where(EquitySnapshot.portfolio_id == pf.id))
+    session.commit()
+    return True
+
+
 def ensure_portfolios(session: Session, cfg: AppSettings, today: date) -> list[Portfolio]:
-    """Create the enabled portfolios that do not exist yet; return the enabled ones."""
+    """Create the enabled portfolios that do not exist yet; return the enabled ones.
+
+    A portfolio that exists but has not been used yet takes the configured starting capital.
+    """
     out = []
     for mode, enabled, capital in (
         ("paper", cfg.portfolios.paper_enabled, cfg.portfolios.paper_capital),
         ("live", cfg.portfolios.live_enabled, cfg.portfolios.live_capital),
     ):
+        pf = get_portfolio(session, mode)
+        if pf is not None:
+            apply_starting_capital(session, pf, capital)
         if not enabled:
             continue
-        pf = get_portfolio(session, mode) or create_portfolio(session, mode, capital, today)
-        out.append(pf)
+        out.append(pf or create_portfolio(session, mode, capital, today))
     return out
 
 

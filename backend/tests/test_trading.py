@@ -230,3 +230,37 @@ def test_reject_and_watchlist_research(auth_client, settings):
     s.close()
     pf = get_portfolio(new_session(), "paper")
     assert pf is not None
+
+
+def test_new_starting_capital_applies_until_first_use(session):
+    cfg = AppSettings.model_validate({"portfolios": {"paper_capital": 200}})
+    pf = ensure_portfolios(session, cfg, D0)[0]
+    session.add(EquitySnapshot(portfolio_id=pf.id, date=D0, value=200, cash=200, invested=200))
+    session.commit()
+
+    cfg.portfolios.paper_capital = 10_000
+    cfg.portfolios.paper_enabled = False
+    assert ensure_portfolios(session, cfg, D1) == []  # applied even while turned off
+    assert pf.cash == pf.peak_value == 10_000
+    assert valuation(session, pf).value == 10_000
+    assert session.scalar(select(EquitySnapshot).where(EquitySnapshot.portfolio_id == pf.id)) is None
+
+    stock = make_stock("SAN.PA", "Sanofi", "FR", "core")
+    session.add(stock)
+    session.flush()
+    session.add(
+        Proposal(
+            portfolio_id=pf.id,
+            stock_id=stock.id,
+            side="buy",
+            qty=1,
+            limit_price=1,
+            created_on=D1,
+            valid_until=D1,
+            rule="trend_pullback",
+        )
+    )
+    session.commit()
+    cfg.portfolios.paper_capital = 500
+    ensure_portfolios(session, cfg, D2)
+    assert pf.cash == 10_000  # used portfolio: change it with a cash movement or a restart
