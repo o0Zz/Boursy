@@ -11,12 +11,25 @@ from sqlalchemy.orm import Session
 
 from boursy.analyst.backends import PRICES
 from boursy.analyst.service import Analyst
-from boursy.api.auth import require_user
+from boursy.api.auth import current_user, require_admin, require_user
 from boursy.api.proposals import review_out
 from boursy.api.stocks import get_stock_or_404
-from boursy.appconfig import FEE_PRESETS, MODELS, AppSettings, load_app_settings, save_app_settings
+from boursy.appconfig import (
+    FEE_PRESETS,
+    MODELS,
+    OVERRIDES,
+    SECRET_FIELDS,
+    AppSettings,
+    ServerSettings,
+    effective_settings,
+    load_app_settings,
+    load_server_settings,
+    save_app_settings,
+    save_server_settings,
+)
 from boursy.backtest.service import backtest_lock, start_backtest
-from boursy.db.models import AIReview, BacktestRun, Notification, Stock, StockEvent
+from boursy.config import Settings
+from boursy.db.models import AIReview, BacktestRun, Notification, Stock, StockEvent, User
 from boursy.db.session import get_db, session_scope
 from boursy.notifier import Notifier
 from boursy.timeutil import market_today, to_iso_utc
@@ -55,89 +68,153 @@ def run_out(r: BacktestRun, full: bool = False) -> dict:
 
 
 @router.post("/backtests", status_code=202)
-def create_backtest(body: BacktestIn, db: Session = Depends(get_db)) -> dict:
+def create_backtest(
+    body: BacktestIn, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict:
     params = body.model_dump(mode="json", exclude_none=True)
     try:
         from boursy.backtest.service import merged_settings
 
-        merged_settings(load_app_settings(db), params)
+        merged_settings(load_app_settings(db, user.id), params)
     except ValidationError as exc:
         raise HTTPException(422, f"Invalid parameters: {exc.errors()[0]['msg']}") from exc
-    return {"id": start_backtest(db, params)}
+    return {"id": start_backtest(db, user.id, params)}
 
 
 @router.get("/backtests")
-def list_backtests(limit: int = Query(30, ge=1, le=200), db: Session = Depends(get_db)) -> list[dict]:
-    rows = db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc()).limit(limit))
+def list_backtests(
+    limit: int = Query(30, ge=1, le=200), db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> list[dict]:
+    rows = db.scalars(
+        select(BacktestRun).where(BacktestRun.user_id == user.id).order_by(BacktestRun.id.desc()).limit(limit)
+    )
     return [run_out(r) for r in rows]
 
 
-@router.get("/backtests/{run_id}")
-def get_backtest(run_id: int, db: Session = Depends(get_db)) -> dict:
+def backtest_or_404(db: Session, user: User, run_id: int) -> BacktestRun:
     r = db.get(BacktestRun, run_id)
-    if r is None:
+    if r is None or r.user_id != user.id:
         raise HTTPException(404, "No such backtest")
+    return r
+
+
+@router.get("/backtests/{run_id}")
+def get_backtest(run_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    r = backtest_or_404(db, user, run_id)
     return {**run_out(r, full=True), "running": backtest_lock.locked() and r.status == "running"}
 
 
 @router.delete("/backtests/{run_id}", status_code=204)
-def delete_backtest(run_id: int, db: Session = Depends(get_db)) -> None:
-    db.execute(delete(BacktestRun).where(BacktestRun.id == run_id))
+def delete_backtest(run_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)) -> None:
+    db.delete(backtest_or_404(db, user, run_id))
     db.commit()
 
 
 # ---------------------------------------------------------------- settings
 
 
-def env_status(request: Request) -> dict:
-    s = request.app.state.settings
+def server_effective(request: Request, db: Session) -> Settings:
+    return effective_settings(request.app.state.settings, load_server_settings(db))
+
+
+def env_status(s: Settings) -> dict:
+    """What the shared servers offer (effective values), for the user settings page."""
     return {
         "anthropic_api_key": bool(s.anthropic_api_key),
         "claude_code_oauth_token": bool(s.claude_code_oauth_token),
-        "ntfy_topic": bool(s.ntfy_topic),
         "ntfy_url": s.ntfy_url,
-        "smtp": bool(s.smtp_host and s.mail_to),
+        "smtp": bool(s.smtp_host),
         "public_url": s.public_url,
     }
 
 
+def validation_error(exc: ValidationError) -> HTTPException:
+    err = exc.errors()[0]
+    return HTTPException(422, f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}")
+
+
 @router.get("/settings")
-def get_settings(request: Request, db: Session = Depends(get_db)) -> dict:
+def get_settings(request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
     return {
-        "settings": load_app_settings(db).model_dump(mode="json"),
+        "settings": load_app_settings(db, user.id).model_dump(mode="json"),
         "defaults": AppSettings().model_dump(mode="json"),
         "fee_presets": {k: v.model_dump(mode="json") for k, v in FEE_PRESETS.items()},
         "models": MODELS,
         "prices": {m: {"input": p[0], "output": p[1]} for m, p in PRICES.items()},
-        "env": env_status(request),
+        "env": env_status(server_effective(request, db)),
     }
 
 
 @router.put("/settings")
-def put_settings(body: dict, request: Request, db: Session = Depends(get_db)) -> dict:
+def put_settings(
+    body: dict, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict:
     try:
         cfg = AppSettings.model_validate(body)
     except ValidationError as exc:
-        err = exc.errors()[0]
-        raise HTTPException(422, f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}") from exc
+        raise validation_error(exc) from exc
     # The Dashboard page owns this section; a stale Settings form must not overwrite it.
-    cfg.dashboard = load_app_settings(db).dashboard
-    save_app_settings(db, cfg)
-    ensure_portfolios(db, cfg, market_today(request.app.state.settings.timezone))
-    return get_settings(request, db)
+    cfg.dashboard = load_app_settings(db, user.id).dashboard
+    save_app_settings(db, user.id, cfg)
+    ensure_portfolios(db, user.id, cfg, market_today(request.app.state.settings.timezone))
+    return get_settings(request, db, user)
 
 
 @router.post("/settings/test-notification")
-def test_notification(request: Request, db: Session = Depends(get_db)) -> dict:
-    cfg = load_app_settings(db)
-    n = Notifier(request.app.state.settings, cfg.notify)
+def test_notification(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict:
+    cfg = load_app_settings(db, user.id)
+    n = Notifier(server_effective(request, db), cfg.notify, user.id)
     row = n.send(db, "test", "Test notification", "Boursy can reach you. Nothing to do.", "/settings")
     return {"push": row.push_status, "email": row.email_status, "error": row.error}
 
 
+# ---------------------------------------------------------------- server settings (admins)
+
+
+def server_out(request: Request, server: ServerSettings) -> dict:
+    """Secrets are never sent back: only whether a value is set, here or in the environment."""
+    env: Settings = request.app.state.settings
+    data = server.model_dump(mode="json")
+    secrets = {k: {"saved": bool(data[k]), "env": bool(getattr(env, k))} for k in SECRET_FIELDS}
+    for k in SECRET_FIELDS:
+        data[k] = ""
+    env_values = {k: getattr(env, k) for k in OVERRIDES if k not in SECRET_FIELDS}
+    return {"server": data, "secrets": secrets, "env": env_values}
+
+
+@router.get("/server-settings", dependencies=[Depends(require_admin)])
+def get_server_settings(request: Request, db: Session = Depends(get_db)) -> dict:
+    return server_out(request, load_server_settings(db))
+
+
+@router.put("/server-settings", dependencies=[Depends(require_admin)])
+def put_server_settings(body: dict, request: Request, db: Session = Depends(get_db)) -> dict:
+    """A secret sent as null (or left out) keeps its saved value; "" clears it."""
+    current = load_server_settings(db)
+    data = dict(body)
+    for k in SECRET_FIELDS:
+        if data.get(k) is None:
+            data[k] = getattr(current, k)
+    try:
+        server = ServerSettings.model_validate(data)
+    except ValidationError as exc:
+        raise validation_error(exc) from exc
+    save_server_settings(db, server)
+    return server_out(request, server)
+
+
 @router.get("/notifications")
-def notifications(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)) -> list[dict]:
-    rows = db.scalars(select(Notification).order_by(Notification.id.desc()).limit(limit))
+def notifications(
+    limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> list[dict]:
+    rows = db.scalars(
+        select(Notification)
+        .where(Notification.user_id == user.id)
+        .order_by(Notification.id.desc())
+        .limit(limit)
+    )
     return [
         {
             "id": n.id,
@@ -158,8 +235,7 @@ def notifications(limit: int = Query(50, ge=1, le=500), db: Session = Depends(ge
 
 @router.get("/ai/status")
 def ai_status(request: Request, db: Session = Depends(get_db)) -> dict:
-    cfg = load_app_settings(db)
-    status = Analyst(request.app.state.settings, cfg.ai).status(db)
+    status = Analyst(server_effective(request, db), load_server_settings(db).ai).status(db)
     months = db.execute(
         select(
             func.strftime("%Y-%m", AIReview.created_at),
@@ -214,9 +290,8 @@ ai_lock = threading.Lock()
 def screen_now(symbol: str, request: Request, db: Session = Depends(get_db)) -> dict:
     """Run an AI screening review of one stock now (in the background)."""
     stock = get_stock_or_404(db, symbol)
-    cfg = load_app_settings(db)
-    analyst = Analyst(request.app.state.settings, cfg.ai)
-    reason = analyst.blocked_reason(db, cfg.ai.backend)
+    ai = load_server_settings(db).ai
+    reason = Analyst(server_effective(request, db), ai).blocked_reason(db, ai.backend)
     if reason:
         raise HTTPException(409, f"AI unavailable: {reason}")
     if not ai_lock.acquire(blocking=False):
@@ -227,7 +302,9 @@ def screen_now(symbol: str, request: Request, db: Session = Depends(get_db)) -> 
     def work() -> None:
         try:
             with session_scope() as s:
-                Analyst(settings, load_app_settings(s).ai).screen(s, s.get(Stock, stock_id), today)
+                server = load_server_settings(s)
+                analyst = Analyst(effective_settings(settings, server), server.ai)
+                analyst.screen(s, s.get(Stock, stock_id), today)
         finally:
             ai_lock.release()
 

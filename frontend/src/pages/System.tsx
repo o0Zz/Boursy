@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Database, Play, RefreshCw } from "lucide-react";
 import { api, post } from "../api/client";
+import { useMe } from "../lib/me";
 import type { AIStatus, JobRun, NotificationRow, SystemStatus } from "../api/types";
 import { Badge, Button, Card, cx, ErrorBox, PageHeader, Stat } from "../components/ui";
 import { fmtDateTime } from "../lib/format";
@@ -17,13 +18,14 @@ const JOBS = [
 
 export default function System() {
   const qc = useQueryClient();
+  const isAdmin = !!useMe().data?.is_admin;
   const status = useQuery({
     queryKey: ["status"],
     queryFn: () => api<SystemStatus>("/system/status"),
     refetchInterval: (q) => (q.state.data?.refresh_running || q.state.data?.trading_running ? 2000 : 30_000),
   });
   const busy = !!(status.data?.refresh_running || status.data?.trading_running);
-  const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api<JobRun[]>("/system/jobs?limit=40"), refetchInterval: busy ? 2000 : 30_000 });
+  const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api<JobRun[]>("/system/jobs?limit=40"), refetchInterval: busy ? 2000 : 30_000, enabled: isAdmin });
   const ai = useQuery({ queryKey: ["ai-status"], queryFn: () => api<AIStatus>("/ai/status") });
   const notes = useQuery({ queryKey: ["notifications"], queryFn: () => api<NotificationRow[]>("/notifications?limit=30") });
 
@@ -56,7 +58,7 @@ export default function System() {
           <Button variant="primary" onClick={() => refresh.mutate()} loading={refresh.isPending} disabled={busy}>
             <RefreshCw className={cx("h-4 w-4", s?.refresh_running && "animate-spin")} /> {s?.refresh_running ? "Refreshing…" : "Refresh data"}
           </Button>
-          {JOBS.map((j) => (
+          {isAdmin && JOBS.map((j) => (
             <Button key={j.id} onClick={() => runJob.mutate(j.id)} disabled={busy} title={j.hint}>
               <Play className="h-3.5 w-3.5" /> {j.label}
             </Button>
@@ -114,6 +116,7 @@ export default function System() {
         </Card>
       </div>
 
+      {isAdmin && (
       <Card title="Job runs" padded={false}>
         <div className="overflow-x-auto pb-2">
           <table className="table-base min-w-[640px]">
@@ -138,6 +141,7 @@ export default function System() {
           </table>
         </div>
       </Card>
+      )}
 
       <Card title={<span className="flex items-center gap-2"><Bell className="h-4 w-4" /> Notifications</span>} padded={false}>
         <div className="overflow-x-auto pb-2">

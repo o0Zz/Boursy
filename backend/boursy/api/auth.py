@@ -1,37 +1,78 @@
-"""Single-user login with a password from the environment and a signed session cookie."""
+"""Login with a username and password, a signed session cookie, and user management for admins."""
 
-import hmac
 import time
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from boursy.db.models import User
+from boursy.db.session import get_db
+from boursy.timeutil import to_iso_utc
+from boursy.users import (
+    UserError,
+    admin_count,
+    check_new_password,
+    check_password,
+    create_user,
+    delete_user,
+    get_by_name,
+    hash_password,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 FAILED_LOGIN_DELAY_S = 1.0
 
 
-class LoginIn(BaseModel):
-    password: str
+def require_user(request: Request) -> int:
+    """Router guard: the id of the logged-in user (the cookie is signed, so it cannot be forged)."""
+    user_id = request.session.get("user_id")
+    if not isinstance(user_id, int):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return user_id
 
 
-def require_user(request: Request) -> str:
-    user = request.session.get("user")
-    if not user:
+def current_user(request: Request, db: Session = Depends(get_db)) -> User:
+    user = db.get(User, require_user(request))
+    if user is None:  # deleted while logged in
+        request.session.clear()
         raise HTTPException(status_code=401, detail="Not authenticated")
     return user
 
 
+def require_admin(user: User = Depends(current_user)) -> User:
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admins only")
+    return user
+
+
+def user_out(user: User) -> dict:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "is_admin": user.is_admin,
+        "created_at": to_iso_utc(user.created_at),
+    }
+
+
+class LoginIn(BaseModel):
+    username: str = Field("owner", max_length=64)
+    password: str = Field(max_length=256)
+
+
 @router.post("/login")
-def login(body: LoginIn, request: Request) -> dict:
-    expected = request.app.state.settings.app_password
-    if not expected:
-        raise HTTPException(status_code=503, detail="BOURSY_APP_PASSWORD is not configured")
-    if not hmac.compare_digest(body.password.encode(), expected.encode()):
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    user = get_by_name(db, body.username)
+    if user is not None and not user.password_hash:
+        raise HTTPException(status_code=503, detail="No password set: configure BOURSY_APP_PASSWORD")
+    if user is None or not check_password(body.password, user.password_hash):
         time.sleep(FAILED_LOGIN_DELAY_S)  # slow down guessing
-        raise HTTPException(status_code=401, detail="Wrong password")
-    request.session["user"] = "owner"
-    return {"user": "owner"}
+        raise HTTPException(status_code=401, detail="Wrong username or password")
+    request.session.clear()
+    request.session["user_id"] = user.id
+    return user_out(user)
 
 
 @router.post("/logout")
@@ -41,5 +82,92 @@ def logout(request: Request) -> dict:
 
 
 @router.get("/me")
-def me(request: Request) -> dict:
-    return {"user": require_user(request)}
+def me(user: User = Depends(current_user)) -> dict:
+    return user_out(user)
+
+
+class PasswordIn(BaseModel):
+    current: str = Field(max_length=256)
+    new: str = Field(max_length=256)
+
+
+@router.post("/password")
+def change_password(
+    body: PasswordIn, user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> dict:
+    if not check_password(body.current, user.password_hash):
+        time.sleep(FAILED_LOGIN_DELAY_S)
+        raise HTTPException(status_code=403, detail="Wrong current password")
+    try:
+        check_new_password(body.new)
+    except UserError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    user.password_hash = hash_password(body.new)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- user management (admins)
+
+users = APIRouter(prefix="/api/users", tags=["auth"], dependencies=[Depends(require_admin)])
+
+
+@users.get("")
+def list_users(db: Session = Depends(get_db)) -> list[dict]:
+    return [user_out(u) for u in db.scalars(select(User).order_by(User.id))]
+
+
+class UserIn(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+    is_admin: bool = False
+
+
+@users.post("", status_code=201)
+def add_user(body: UserIn, db: Session = Depends(get_db)) -> dict:
+    try:
+        return user_out(create_user(db, body.username, body.password, body.is_admin))
+    except UserError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class UserPatch(BaseModel):
+    password: str | None = Field(None, max_length=256)
+    is_admin: bool | None = None
+
+
+def user_or_404(db: Session, user_id: int) -> User:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="No such user")
+    return user
+
+
+@users.patch("/{user_id}")
+def update_user(user_id: int, body: UserPatch, db: Session = Depends(get_db)) -> dict:
+    user = user_or_404(db, user_id)
+    try:
+        if body.password is not None:
+            check_new_password(body.password)
+            user.password_hash = hash_password(body.password)
+        if body.is_admin is not None and body.is_admin != user.is_admin:
+            if not body.is_admin and admin_count(db) <= 1:
+                raise UserError("Cannot remove the last admin")
+            user.is_admin = body.is_admin
+    except UserError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.commit()
+    return user_out(user)
+
+
+@users.delete("/{user_id}")
+def remove_user(user_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)) -> dict:
+    user = user_or_404(db, user_id)
+    if user.id == admin.id:
+        raise HTTPException(status_code=422, detail="You cannot delete your own account")
+    try:
+        delete_user(db, user)
+    except UserError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True}

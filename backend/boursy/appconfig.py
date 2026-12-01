@@ -1,15 +1,22 @@
-"""Settings edited in the dashboard: strategy, risk rules, fee models, AI, notifications, portfolios.
+"""Settings edited in the dashboard.
 
-Stored as one JSON document in the `app_config` table. Missing keys take the defaults below, so a new
-parameter needs no data migration. Secrets (API keys, SMTP password) stay in environment variables.
+- Per user (`app_config`, one JSON row per user): strategy, risk rules, fee models, notifications,
+  portfolios, dashboard.
+- Shared (`server_config`, one JSON row, admins only): public URL, ntfy server, SMTP server, Claude
+  credentials and the AI limits. An empty value falls back to the environment variable.
+
+Missing keys take the defaults below, so a new parameter needs no data migration.
 """
 
 from typing import Literal
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from boursy.config import Settings
 from boursy.db.models import AppConfig as AppConfigRow
+from boursy.db.models import ServerConfig as ServerConfigRow
 
 
 class StrategyParams(BaseModel):
@@ -138,6 +145,8 @@ class AIParams(BaseModel):
 class NotifyParams(BaseModel):
     push: bool = True
     email: bool = True
+    ntfy_topic: str = Field("", max_length=128, description="Your ntfy topic (keep it hard to guess)")
+    mail_to: str = Field("", max_length=256, description="Address that receives your emails")
     paper_proposals: bool = Field(True, description="Also notify proposals of the paper portfolio")
     large_move_core: float = Field(0.05, gt=0, le=1)
     large_move_growth: float = Field(0.08, gt=0, le=1)
@@ -168,11 +177,12 @@ class DashboardParams(BaseModel):
 
 
 class AppSettings(BaseModel):
+    """One user's settings."""
+
     strategy: StrategyParams = Field(default_factory=StrategyParams)
     risk: RiskParams = Field(default_factory=RiskParams)
     fees: FeeModel = Field(default_factory=lambda: FEE_PRESETS["boursobank_decouverte"].model_copy())
     cto_fees: FeeModel = Field(default_factory=cto_fee_default)
-    ai: AIParams = Field(default_factory=AIParams)
     notify: NotifyParams = Field(default_factory=NotifyParams)
     portfolios: PortfolioParams = Field(default_factory=PortfolioParams)
     dashboard: DashboardParams = Field(default_factory=DashboardParams)
@@ -182,17 +192,78 @@ class AppSettings(BaseModel):
         return self.cto_fees if mode == "cto" else self.fees
 
 
-def load_app_settings(session: Session) -> AppSettings:
-    row = session.get(AppConfigRow, 1)
+def _user_row(session: Session, user_id: int) -> AppConfigRow | None:
+    return session.scalar(select(AppConfigRow).where(AppConfigRow.user_id == user_id))
+
+
+def load_app_settings(session: Session, user_id: int) -> AppSettings:
+    row = _user_row(session, user_id)
     return AppSettings.model_validate(row.data if row else {})
 
 
-def save_app_settings(session: Session, cfg: AppSettings) -> AppSettings:
-    row = session.get(AppConfigRow, 1)
+def save_app_settings(session: Session, user_id: int, cfg: AppSettings) -> AppSettings:
+    row = _user_row(session, user_id)
     data = cfg.model_dump(mode="json")
     if row is None:
-        session.add(AppConfigRow(id=1, data=data))
+        session.add(AppConfigRow(user_id=user_id, data=data))
     else:
         row.data = data
     session.commit()
     return cfg
+
+
+# ---------------------------------------------------------------- shared server settings
+
+# Write-only in the API: never sent back, only whether they are set.
+SECRET_FIELDS = ("ntfy_token", "smtp_password", "anthropic_api_key", "claude_code_oauth_token")
+# Server fields that override the environment variable of the same name when not empty.
+OVERRIDES = (
+    "public_url",
+    "ntfy_url",
+    "ntfy_token",
+    "smtp_host",
+    "smtp_port",
+    "smtp_user",
+    "smtp_password",
+    "smtp_from",
+    "anthropic_api_key",
+    "claude_code_oauth_token",
+)
+
+
+class ServerSettings(BaseModel):
+    """Shared by every user. Empty values fall back to the BOURSY_* environment variables."""
+
+    public_url: str = Field("", max_length=256, description="Link used in notifications")
+    ntfy_url: str = Field("", max_length=256)
+    ntfy_token: str = Field("", max_length=256)
+    smtp_host: str = Field("", max_length=256)
+    smtp_port: int | None = Field(None, ge=1, le=65535)
+    smtp_user: str = Field("", max_length=256)
+    smtp_password: str = Field("", max_length=256)
+    smtp_from: str = Field("", max_length=256)
+    anthropic_api_key: str = Field("", max_length=512)
+    claude_code_oauth_token: str = Field("", max_length=2048)
+    ai: AIParams = Field(default_factory=AIParams)
+
+
+def load_server_settings(session: Session) -> ServerSettings:
+    row = session.get(ServerConfigRow, 1)
+    return ServerSettings.model_validate(row.data if row else {})
+
+
+def save_server_settings(session: Session, server: ServerSettings) -> ServerSettings:
+    row = session.get(ServerConfigRow, 1)
+    data = server.model_dump(mode="json")
+    if row is None:
+        session.add(ServerConfigRow(id=1, data=data))
+    else:
+        row.data = data
+    session.commit()
+    return server
+
+
+def effective_settings(settings: Settings, server: ServerSettings) -> Settings:
+    """The environment settings with the values set in the dashboard on top."""
+    update = {k: getattr(server, k) for k in OVERRIDES if getattr(server, k) not in ("", None)}
+    return settings.model_copy(update=update)

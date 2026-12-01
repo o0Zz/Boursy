@@ -1,11 +1,21 @@
 import { useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Lock } from "lucide-react";
+import { Lock, User } from "lucide-react";
 import { post } from "../api/client";
+import type { Me } from "../api/types";
 import { Button, Input } from "../components/ui";
+
+const LAST_USER = "boursy.username";
 
 export default function Login() {
   const qc = useQueryClient();
+  const [username, setUsername] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_USER) ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -15,7 +25,13 @@ export default function Login() {
     setBusy(true);
     setError(null);
     try {
-      const me = await post<{ user: string }>("/auth/login", { password });
+      const me = await post<Me>("/auth/login", { username, password });
+      try {
+        localStorage.setItem(LAST_USER, me.username);
+      } catch {
+        /* private mode */
+      }
+      qc.clear(); // nothing cached from another account
       qc.setQueryData(["me"], me);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");
@@ -35,17 +51,23 @@ export default function Login() {
           </div>
           <div>
             <h1 className="text-xl font-semibold text-white">Boursy</h1>
-            <p className="text-xs text-slate-500">PEA healthcare trading assistant</p>
+            <p className="text-xs text-slate-500">PEA and CTO trading assistant</p>
           </div>
         </div>
         <label className="block">
           <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
+            <User className="h-3.5 w-3.5" /> Username
+          </span>
+          <Input autoFocus={!username} autoComplete="username" autoCapitalize="none" value={username} onChange={(e) => setUsername(e.target.value)} />
+        </label>
+        <label className="block">
+          <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
             <Lock className="h-3.5 w-3.5" /> Password
           </span>
-          <Input type="password" autoFocus autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Input type="password" autoFocus={!!username} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         {error && <p className="text-sm text-rose-400">{error}</p>}
-        <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!password}>
+        <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!password || !username}>
           Sign in
         </Button>
       </form>

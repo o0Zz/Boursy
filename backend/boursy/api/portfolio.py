@@ -11,9 +11,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from boursy.api.auth import require_user
+from boursy.api.auth import current_user, require_user
 from boursy.appconfig import load_app_settings
-from boursy.db.models import CashMovement, EquitySnapshot, Portfolio, Position, Proposal, Stock, Trade
+from boursy.db.models import CashMovement, EquitySnapshot, Portfolio, Position, Proposal, Stock, Trade, User
 from boursy.db.session import get_db
 from boursy.market import next_binary_event, trading_days_between, upcoming_events
 from boursy.strategy.rules import initial_stop
@@ -37,8 +37,8 @@ def today_for(request: Request) -> date:
     return market_today(request.app.state.settings.timezone)
 
 
-def portfolio_or_404(db: Session, mode: str) -> Portfolio:
-    pf = get_portfolio(db, mode)
+def portfolio_or_404(db: Session, user: User, mode: str) -> Portfolio:
+    pf = get_portfolio(db, user.id, mode)
     if pf is None:
         raise HTTPException(404, f"No {mode} portfolio. Enable it in Settings.")
     return pf
@@ -130,25 +130,29 @@ def overview(db: Session, pf: Portfolio, today: date, risk_dd: float) -> dict:
 
 
 @router.get("")
-def list_portfolios(request: Request, db: Session = Depends(get_db)) -> list[dict]:
-    cfg = load_app_settings(db)
+def list_portfolios(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> list[dict]:
+    cfg = load_app_settings(db, user.id)
     today = today_for(request)
-    ensure_portfolios(db, cfg, today)
+    ensure_portfolios(db, user.id, cfg, today)
     return [
         overview(db, pf, today, cfg.risk.kill_switch_drawdown)
-        for pf in db.scalars(select(Portfolio).order_by(Portfolio.id))
+        for pf in db.scalars(select(Portfolio).where(Portfolio.user_id == user.id).order_by(Portfolio.id))
     ]
 
 
 @router.get("/{mode}")
-def get_portfolio_overview(mode: str, request: Request, db: Session = Depends(get_db)) -> dict:
-    cfg = load_app_settings(db)
-    return overview(db, portfolio_or_404(db, mode), today_for(request), cfg.risk.kill_switch_drawdown)
+def get_portfolio_overview(
+    mode: str, request: Request, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict:
+    cfg = load_app_settings(db, user.id)
+    return overview(db, portfolio_or_404(db, user, mode), today_for(request), cfg.risk.kill_switch_drawdown)
 
 
 @router.get("/{mode}/equity")
-def equity(mode: str, db: Session = Depends(get_db)) -> list[dict]:
-    pf = portfolio_or_404(db, mode)
+def equity(mode: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> list[dict]:
+    pf = portfolio_or_404(db, user, mode)
     rows = db.scalars(
         select(EquitySnapshot).where(EquitySnapshot.portfolio_id == pf.id).order_by(EquitySnapshot.date)
     )
@@ -184,8 +188,8 @@ def trade_out(db: Session, t: Trade) -> dict:
 
 
 @router.get("/{mode}/trades")
-def trades(mode: str, db: Session = Depends(get_db)) -> list[dict]:
-    pf = portfolio_or_404(db, mode)
+def trades(mode: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> list[dict]:
+    pf = portfolio_or_404(db, user, mode)
     rows = db.scalars(
         select(Trade).where(Trade.portfolio_id == pf.id).order_by(Trade.executed_on.desc(), Trade.id.desc())
     )
@@ -193,8 +197,10 @@ def trades(mode: str, db: Session = Depends(get_db)) -> list[dict]:
 
 
 @router.get("/{mode}/trades.csv")
-def trades_csv(mode: str, db: Session = Depends(get_db)) -> StreamingResponse:
-    rows = trades(mode, db)
+def trades_csv(
+    mode: str, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> StreamingResponse:
+    rows = trades(mode, db, user)
     buf = io.StringIO()
     cols = [
         "date",
@@ -221,8 +227,10 @@ def trades_csv(mode: str, db: Session = Depends(get_db)) -> StreamingResponse:
 
 
 @router.get("/{mode}/cash")
-def cash_movements(mode: str, db: Session = Depends(get_db)) -> list[dict]:
-    pf = portfolio_or_404(db, mode)
+def cash_movements(
+    mode: str, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> list[dict]:
+    pf = portfolio_or_404(db, user, mode)
     rows = db.scalars(
         select(CashMovement).where(CashMovement.portfolio_id == pf.id).order_by(CashMovement.on.desc())
     )
@@ -236,8 +244,14 @@ class CashIn(BaseModel):
 
 
 @router.post("/{mode}/cash", status_code=201)
-def add_cash(mode: str, body: CashIn, request: Request, db: Session = Depends(get_db)) -> dict:
-    pf = portfolio_or_404(db, mode)
+def add_cash(
+    mode: str,
+    body: CashIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    pf = portfolio_or_404(db, user, mode)
     try:
         record_cash(db, pf, body.amount, body.date or today_for(request), body.note)
     except TradingError as exc:
@@ -257,10 +271,16 @@ class ManualTradeIn(BaseModel):
 
 
 @router.post("/{mode}/trades", status_code=201)
-def manual_trade(mode: str, body: ManualTradeIn, request: Request, db: Session = Depends(get_db)) -> dict:
+def manual_trade(
+    mode: str,
+    body: ManualTradeIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
     """Record a trade the bot did not propose, so the portfolio matches the broker."""
-    pf = portfolio_or_404(db, mode)
-    cfg = load_app_settings(db)
+    pf = portfolio_or_404(db, user, mode)
+    cfg = load_app_settings(db, user.id)
     stock = db.scalar(select(Stock).where(Stock.symbol == body.symbol.upper()))
     if stock is None:
         raise HTTPException(404, f"Unknown stock {body.symbol}")
@@ -296,8 +316,14 @@ class PositionPatch(BaseModel):
 
 
 @router.patch("/{mode}/positions/{position_id}")
-def update_position(mode: str, position_id: int, body: PositionPatch, db: Session = Depends(get_db)) -> dict:
-    pf = portfolio_or_404(db, mode)
+def update_position(
+    mode: str,
+    position_id: int,
+    body: PositionPatch,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    pf = portfolio_or_404(db, user, mode)
     pos = db.get(Position, position_id)
     if pos is None or pos.portfolio_id != pf.id or pos.status != "open":
         raise HTTPException(404, "No such open position")
@@ -307,8 +333,8 @@ def update_position(mode: str, position_id: int, body: PositionPatch, db: Sessio
 
 
 @router.post("/{mode}/kill-switch/reset")
-def reset_kill_switch(mode: str, db: Session = Depends(get_db)) -> dict:
-    pf = portfolio_or_404(db, mode)
+def reset_kill_switch(mode: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    pf = portfolio_or_404(db, user, mode)
     pf.kill_switch, pf.kill_switch_at = False, None
     pf.peak_value = valuation(db, pf).value
     db.commit()
@@ -321,12 +347,18 @@ class ResetIn(BaseModel):
 
 
 @router.post("/{mode}/reset")
-def reset(mode: str, body: ResetIn, request: Request, db: Session = Depends(get_db)) -> dict:
+def reset(
+    mode: str,
+    body: ResetIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
     """Start the portfolio again from scratch. Needs confirm = the mode name."""
     if body.confirm != mode:
         raise HTTPException(422, f'Type "{mode}" to confirm')
-    pf = portfolio_or_404(db, mode)
-    cfg = load_app_settings(db)
+    pf = portfolio_or_404(db, user, mode)
+    cfg = load_app_settings(db, user.id)
     capital = body.capital or getattr(cfg.portfolios, f"{pf.mode}_capital")
     pf = reset_portfolio(db, pf, capital, today_for(request))
     return {"mode": pf.mode, "cash": pf.cash}

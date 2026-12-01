@@ -9,10 +9,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from boursy.api.auth import require_user
+from boursy.api.auth import current_user, require_user
 from boursy.data.provider import DataError
 from boursy.data.service import load_bars
-from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock, StockEvent, Trade
+from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock, StockEvent, Trade, User
 from boursy.db.session import get_db
 from boursy.indicators.core import INDICATOR_COLUMNS, compute_all, snapshot, trend_label
 from boursy.timeutil import to_iso_utc, utcnow
@@ -43,8 +43,8 @@ def stock_out(stock: Stock) -> dict:
     }
 
 
-def research(session: Session, stock: Stock) -> dict:
-    """Latest AI score, last signal, next event and holdings, for the watchlist."""
+def research(session: Session, stock: Stock, user_id: int) -> dict:
+    """Latest AI score, the user's last signal and holdings, next event, for the watchlist."""
     review = session.scalar(
         select(AIReview)
         .where(AIReview.stock_id == stock.id, AIReview.ok.is_(True), AIReview.score.is_not(None))
@@ -52,7 +52,11 @@ def research(session: Session, stock: Stock) -> dict:
         .limit(1)
     )
     prop = session.scalar(
-        select(Proposal).where(Proposal.stock_id == stock.id).order_by(Proposal.id.desc()).limit(1)
+        select(Proposal)
+        .join(Portfolio, Portfolio.id == Proposal.portfolio_id)
+        .where(Proposal.stock_id == stock.id, Portfolio.user_id == user_id)
+        .order_by(Proposal.id.desc())
+        .limit(1)
     )
     event = session.scalar(
         select(StockEvent)
@@ -63,7 +67,7 @@ def research(session: Session, stock: Stock) -> dict:
     held = session.scalars(
         select(Portfolio.mode)
         .join(Position, Position.portfolio_id == Portfolio.id)
-        .where(Position.stock_id == stock.id, Position.status == "open")
+        .where(Position.stock_id == stock.id, Position.status == "open", Portfolio.user_id == user_id)
     ).all()
     return {
         "ai": (
@@ -90,9 +94,9 @@ def research(session: Session, stock: Stock) -> dict:
     }
 
 
-def summarize(session: Session, stock: Stock) -> dict:
+def summarize(session: Session, stock: Stock, user_id: int) -> dict:
     raw = load_bars(session, stock.id, limit=SUMMARY_BARS)
-    extra = research(session, stock)
+    extra = research(session, stock, user_id)
     if raw.empty:
         return {**stock_out(stock), **extra, "snapshot": None, "trend": "n/a"}
     snap = snapshot(compute_all(raw), raw)
@@ -107,9 +111,9 @@ def get_stock_or_404(session: Session, symbol: str) -> Stock:
 
 
 @router.get("")
-def list_stocks(db: Session = Depends(get_db)) -> list[dict]:
+def list_stocks(db: Session = Depends(get_db), user: User = Depends(current_user)) -> list[dict]:
     stocks = db.scalars(select(Stock).order_by(Stock.bucket, Stock.name)).all()
-    return [summarize(db, s) for s in stocks]
+    return [summarize(db, s, user.id) for s in stocks]
 
 
 class StockIn(BaseModel):
@@ -181,8 +185,8 @@ def update_stock(symbol: str, body: StockPatch, db: Session = Depends(get_db)) -
 
 
 @router.get("/{symbol}")
-def get_stock(symbol: str, db: Session = Depends(get_db)) -> dict:
-    return summarize(db, get_stock_or_404(db, symbol))
+def get_stock(symbol: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    return summarize(db, get_stock_or_404(db, symbol), user.id)
 
 
 def _clean(value: float) -> float | None:
@@ -206,13 +210,15 @@ def get_bars(symbol: str, days: int = Query(365, ge=20, le=3000), db: Session = 
 
 
 @router.get("/{symbol}/trades")
-def stock_trades(symbol: str, db: Session = Depends(get_db)) -> list[dict]:
-    """Fills on this stock in every portfolio, for the chart markers."""
+def stock_trades(
+    symbol: str, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> list[dict]:
+    """The user's fills on this stock in each of their portfolios, for the chart markers."""
     stock = get_stock_or_404(db, symbol)
     rows = db.execute(
         select(Trade, Portfolio.mode)
         .join(Portfolio, Portfolio.id == Trade.portfolio_id)
-        .where(Trade.stock_id == stock.id)
+        .where(Trade.stock_id == stock.id, Portfolio.user_id == user.id)
         .order_by(Trade.executed_on)
     ).all()
     return [

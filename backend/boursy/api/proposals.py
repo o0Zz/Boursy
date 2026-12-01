@@ -7,9 +7,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from boursy.api.auth import require_user
+from boursy.api.auth import current_user, require_user
 from boursy.appconfig import load_app_settings
-from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock
+from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock, User
 from boursy.db.session import get_db
 from boursy.market import eur_per_unit
 from boursy.timeutil import market_today, to_iso_utc, utcnow
@@ -89,25 +89,32 @@ def list_proposals(
     status: str | None = None,
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
+    user: User = Depends(current_user),
 ) -> list[dict]:
-    q = select(Proposal).order_by(Proposal.id.desc()).limit(limit)
+    q = (
+        select(Proposal)
+        .join(Portfolio, Portfolio.id == Proposal.portfolio_id)
+        .where(Portfolio.user_id == user.id)
+        .order_by(Proposal.id.desc())
+        .limit(limit)
+    )
     if mode:
-        q = q.join(Portfolio, Portfolio.id == Proposal.portfolio_id).where(Portfolio.mode == mode)
+        q = q.where(Portfolio.mode == mode)
     if status:
         q = q.where(Proposal.status == status)
     return [proposal_out(db, p) for p in db.scalars(q)]
 
 
-def proposal_or_404(db: Session, proposal_id: int) -> Proposal:
+def proposal_or_404(db: Session, user: User, proposal_id: int) -> Proposal:
     p = db.get(Proposal, proposal_id)
-    if p is None:
+    if p is None or db.get(Portfolio, p.portfolio_id).user_id != user.id:
         raise HTTPException(404, "No such proposal")
     return p
 
 
 @router.get("/{proposal_id}")
-def get_proposal(proposal_id: int, db: Session = Depends(get_db)) -> dict:
-    return proposal_out(db, proposal_or_404(db, proposal_id), detail=True)
+def get_proposal(proposal_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    return proposal_out(db, proposal_or_404(db, user, proposal_id), detail=True)
 
 
 class FillIn(BaseModel):
@@ -119,9 +126,15 @@ class FillIn(BaseModel):
 
 
 @router.post("/{proposal_id}/fill")
-def confirm_fill(proposal_id: int, body: FillIn, request: Request, db: Session = Depends(get_db)) -> dict:
+def confirm_fill(
+    proposal_id: int,
+    body: FillIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
     """Record the real execution of a proposal (partial fills allowed)."""
-    p = proposal_or_404(db, proposal_id)
+    p = proposal_or_404(db, user, proposal_id)
     if p.status != "pending":
         raise HTTPException(409, f"Proposal is {p.status}")
     pf = db.get(Portfolio, p.portfolio_id)
@@ -150,8 +163,10 @@ class RejectIn(BaseModel):
 
 
 @router.post("/{proposal_id}/reject")
-def reject(proposal_id: int, body: RejectIn, db: Session = Depends(get_db)) -> dict:
-    p = proposal_or_404(db, proposal_id)
+def reject(
+    proposal_id: int, body: RejectIn, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict:
+    p = proposal_or_404(db, user, proposal_id)
     if p.status != "pending":
         raise HTTPException(409, f"Proposal is {p.status}")
     p.status, p.decided_at = "rejected", utcnow()
@@ -162,5 +177,10 @@ def reject(proposal_id: int, body: RejectIn, db: Session = Depends(get_db)) -> d
 
 
 @router.get("/fees/estimate")
-def estimate_fee(value: float = Query(gt=0), mode: str = "live", db: Session = Depends(get_db)) -> dict:
-    return {"value": value, "fee": load_app_settings(db).fees_for(mode).fee(value)}
+def estimate_fee(
+    value: float = Query(gt=0),
+    mode: str = "live",
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> dict:
+    return {"value": value, "fee": load_app_settings(db, user.id).fees_for(mode).fee(value)}

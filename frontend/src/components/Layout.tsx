@@ -13,11 +13,13 @@ import {
   Menu,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Telescope,
   X,
 } from "lucide-react";
 import { post } from "../api/client";
 import type { Mode } from "../api/types";
+import { useMe } from "../lib/me";
 import { useMode } from "../lib/mode";
 import { cx } from "./ui";
 
@@ -32,6 +34,7 @@ const NAV = [
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/system", label: "System", icon: Activity },
 ];
+const ADMIN_NAV = { to: "/admin", label: "Admin", icon: ShieldCheck };
 const MOBILE_MAIN = NAV.slice(0, 4);
 
 function Logo() {
@@ -102,9 +105,12 @@ export default function Layout() {
   const { current, portfolios } = useMode();
   const [more, setMore] = useState(false);
   const location = useLocation();
+  const me = useMe().data;
+  const nav = me?.is_admin ? [...NAV, ADMIN_NAV] : NAV;
   const pending = portfolios.reduce((n, p) => n + p.pending_proposals, 0);
   const logout = async () => {
     await post("/auth/logout");
+    qc.clear();
     qc.setQueryData(["me"], null);
   };
 
@@ -116,12 +122,12 @@ export default function Layout() {
           <Logo />
         </div>
         <nav className="mt-8 flex-1 space-y-1">
-          {NAV.map((n) => (
+          {nav.map((n) => (
             <NavItem key={n.to} {...n} badge={n.to === "/proposals" ? pending : undefined} />
           ))}
         </nav>
         <button onClick={logout} className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-500 hover:bg-slate-900 hover:text-white">
-          <LogOut className="h-[18px] w-[18px]" /> Sign out
+          <LogOut className="h-[18px] w-[18px]" /> Sign out {me && <span className="truncate text-slate-600">({me.username})</span>}
         </button>
       </aside>
 
@@ -180,7 +186,7 @@ export default function Layout() {
               </button>
             </div>
             <div className="space-y-1">
-              {NAV.slice(4).map((n) => (
+              {nav.slice(4).map((n) => (
                 <NavItem key={n.to} {...n} onClick={() => setMore(false)} />
               ))}
               <button onClick={logout} className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-400">

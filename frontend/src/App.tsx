@@ -1,10 +1,12 @@
 import { useEffect } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, UNAUTHORIZED_EVENT } from "./api/client";
+import { useQueryClient } from "@tanstack/react-query";
+import { UNAUTHORIZED_EVENT } from "./api/client";
 import Layout from "./components/Layout";
 import { Loading } from "./components/ui";
+import { useMe } from "./lib/me";
 import { ModeProvider } from "./lib/mode";
+import Admin from "./pages/Admin";
 import Backtest from "./pages/Backtest";
 import Journal from "./pages/Journal";
 import Login from "./pages/Login";
@@ -19,7 +21,7 @@ import Dashboard from "./pages/Dashboard";
 
 export default function App() {
   const qc = useQueryClient();
-  const me = useQuery({ queryKey: ["me"], queryFn: () => api<{ user: string }>("/auth/me"), retry: false });
+  const me = useMe();
 
   useEffect(() => {
     const onUnauthorized = () => qc.setQueryData(["me"], null);
@@ -44,6 +46,7 @@ export default function App() {
           <Route path="backtest" element={<Backtest />} />
           <Route path="settings" element={<Settings />} />
           <Route path="system" element={<System />} />
+          {me.data.is_admin && <Route path="admin" element={<Admin />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

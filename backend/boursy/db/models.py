@@ -2,11 +2,34 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import JSON, BigInteger, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from boursy.db.session import Base
 from boursy.timeutil import utcnow
+
+
+class User(Base):
+    """A login. Each user has their own portfolios, settings and notifications; stocks and prices are shared."""
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(64), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(256), default="")  # empty: login impossible
+    is_admin: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Stock(Base):
@@ -52,9 +75,20 @@ class JobRun(Base):
 
 
 class AppConfig(Base):
-    """Strategy, risk, fee, AI and notification settings edited in the dashboard (one row, JSON)."""
+    """A user's strategy, risk, fee, notification and portfolio settings (one row per user, JSON)."""
 
     __tablename__ = "app_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ServerConfig(Base):
+    """Settings shared by every user, edited by an admin: SMTP, ntfy server, AI keys and limits (one row)."""
+
+    __tablename__ = "server_config"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     data: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -62,12 +96,14 @@ class AppConfig(Base):
 
 
 class Portfolio(Base):
-    """One portfolio per mode: "paper" (simulated fills) and "live" (real PEA, semi-automatic)."""
+    """One portfolio per user and mode: "paper" (simulated), "live" (real PEA), "cto" (real CTO)."""
 
     __tablename__ = "portfolios"
+    __table_args__ = (UniqueConstraint("user_id", "mode", name="uq_portfolios_user_id_mode"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    mode: Mapped[str] = mapped_column(String(16), unique=True)  # paper | live
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    mode: Mapped[str] = mapped_column(String(16))  # paper | live | cto
     name: Mapped[str] = mapped_column(String(64))
     cash: Mapped[float] = mapped_column(Float)  # EUR
     peak_value: Mapped[float] = mapped_column(Float)
@@ -216,6 +252,7 @@ class BacktestRun(Base):
     __tablename__ = "backtest_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="running")  # running | ok | error
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     summary: Mapped[dict | None] = mapped_column(JSON, default=None)
@@ -229,6 +266,8 @@ class Notification(Base):
     __tablename__ = "notifications"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # None: a system notification (job failure), sent to the admins.
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(32), index=True)
     title: Mapped[str] = mapped_column(String(256))
     body: Mapped[str] = mapped_column(Text)

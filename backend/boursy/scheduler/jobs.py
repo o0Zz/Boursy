@@ -22,11 +22,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from boursy.analyst.service import Analyst
-from boursy.appconfig import AppSettings, load_app_settings
+from boursy.appconfig import AppSettings, effective_settings, load_app_settings, load_server_settings
 from boursy.config import Settings
 from boursy.data.provider import MarketDataProvider
 from boursy.data.service import last_bar_date, refresh_stocks
-from boursy.db.models import AIReview, EquitySnapshot, JobRun, Portfolio, Position, Proposal, Stock
+from boursy.db.models import AIReview, EquitySnapshot, JobRun, Portfolio, Position, Proposal, Stock, User
 from boursy.db.session import new_session, session_scope
 from boursy.market import US_MICS, is_trading_day, refresh_fx
 from boursy.notifier import Notifier
@@ -72,14 +72,34 @@ def run_job(name: str, fn: Callable[[], str]) -> None:
             log.exception("Failure notification failed")
 
 
+class UserContext:
+    """One user's settings and notifier."""
+
+    def __init__(self, settings: Settings, session: Session, user: User):
+        self.user = user
+        self.cfg: AppSettings = load_app_settings(session, user.id)
+        self.notifier = Notifier(settings, self.cfg.notify, user.id)
+
+
 class Context:
-    """Settings, dashboard settings, analyst and notifier for one job run."""
+    """Effective settings (environment + server settings) and analyst for one job run, plus a
+    `UserContext` per user, created on first use."""
 
     def __init__(self, settings: Settings, session: Session):
-        self.settings = settings
-        self.cfg: AppSettings = load_app_settings(session)
-        self.analyst = Analyst(settings, self.cfg.ai)
-        self.notifier = Notifier(settings, self.cfg.notify)
+        self.server = load_server_settings(session)
+        self.settings = effective_settings(settings, self.server)
+        self.analyst = Analyst(self.settings, self.server.ai)
+        self._session = session
+        self._users: dict[int, UserContext] = {}
+
+    def user(self, user_id: int) -> UserContext:
+        if user_id not in self._users:
+            user = self._session.get(User, user_id)
+            self._users[user_id] = UserContext(self.settings, self._session, user)
+        return self._users[user_id]
+
+    def users(self) -> list[UserContext]:
+        return [self.user(uid) for uid in self._session.scalars(select(User.id).order_by(User.id))]
 
 
 # ---------------------------------------------------------------- data
@@ -163,35 +183,34 @@ def run_trading(settings: Settings, today: date, modes: tuple[str, ...] = PEA_MO
         with session_scope() as s:
             ctx = Context(settings, s)
             messages = []
-            for pf in ensure_portfolios(s, ctx.cfg, today):
-                if pf.mode not in modes:
-                    continue
-                report = run_day(s, pf, ctx.cfg, today, ctx.analyst)
-                messages.append(report.message())
-                if report.kill_switch_triggered:
-                    ctx.notifier.send(
-                        s,
-                        "kill_switch",
-                        f"Kill switch: {pf.name}",
-                        f"Portfolio value {report.value:.2f} EUR is {ctx.cfg.risk.kill_switch_drawdown:.0%} below "
-                        f"its peak {pf.peak_value:.2f} EUR. No new buys until you reset it in Settings.",
-                        "/settings",
-                        dedupe_key=f"kill:{pf.id}:{today}",
-                    )
-                if pf.mode != "paper" or ctx.cfg.notify.paper_proposals:
-                    for prop in report.proposals:
-                        title, body = proposal_text(s, prop, pf.mode)
-                        ctx.notifier.send(
-                            s,
-                            "proposal",
-                            title,
-                            body,
-                            f"/proposals?id={prop.id}",
-                            dedupe_key=f"proposal:{prop.id}",
-                        )
+            for u in ctx.users():
+                for pf in ensure_portfolios(s, u.user.id, u.cfg, today):
+                    if pf.mode in modes:
+                        messages.append(f"{u.user.username} {trade_portfolio(s, ctx, u, pf, today)}")
             return " | ".join(messages) or "No portfolio enabled"
     finally:
         trading_lock.release()
+
+
+def trade_portfolio(s: Session, ctx: Context, u: UserContext, pf: Portfolio, today: date) -> str:
+    report = run_day(s, pf, u.cfg, today, ctx.analyst)
+    if report.kill_switch_triggered:
+        u.notifier.send(
+            s,
+            "kill_switch",
+            f"Kill switch: {pf.name}",
+            f"Portfolio value {report.value:.2f} EUR is {u.cfg.risk.kill_switch_drawdown:.0%} below "
+            f"its peak {pf.peak_value:.2f} EUR. No new buys until you reset it in Settings.",
+            "/settings",
+            dedupe_key=f"kill:{pf.id}:{today}",
+        )
+    if pf.mode != "paper" or u.cfg.notify.paper_proposals:
+        for prop in report.proposals:
+            title, body = proposal_text(s, prop, pf.mode)
+            u.notifier.send(
+                s, "proposal", title, body, f"/proposals?id={prop.id}", dedupe_key=f"proposal:{prop.id}"
+            )
+    return report.message()
 
 
 def post_close(settings: Settings, provider: MarketDataProvider) -> str:
@@ -222,8 +241,9 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
     alerts = 0
     with session_scope() as s:
         ctx = Context(settings, s)
-        seen: set[int] = set()
+        seen: set[tuple[int, int]] = set()  # (user, stock): one large-move alert per stock and user
         for pf in s.scalars(select(Portfolio)):
+            u = ctx.user(pf.user_id)
             for pos in open_positions(s, pf):
                 stock = s.get(Stock, pos.stock_id)
                 if quote is None:
@@ -239,7 +259,7 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                 tag = MODE_TAGS.get(pf.mode, "")
                 if last <= pos.stop:
                     alerts += 1
-                    ctx.notifier.send(
+                    u.notifier.send(
                         s,
                         "stop_hit",
                         f"{tag}Stop reached: {stock.symbol} {last:.2f}",
@@ -249,14 +269,14 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                         dedupe_key=f"stop:{pos.id}:{today}",
                     )
                 threshold = (
-                    ctx.cfg.notify.large_move_growth
+                    u.cfg.notify.large_move_growth
                     if stock.bucket == "growth"
-                    else ctx.cfg.notify.large_move_core
+                    else u.cfg.notify.large_move_core
                 )
-                if prev and stock.id not in seen and abs(last / prev - 1) >= threshold:
-                    seen.add(stock.id)
+                if prev and (pf.user_id, stock.id) not in seen and abs(last / prev - 1) >= threshold:
+                    seen.add((pf.user_id, stock.id))
                     alerts += 1
-                    ctx.notifier.send(
+                    u.notifier.send(
                         s,
                         "large_move",
                         f"{tag}{stock.symbol} {last / prev - 1:+.1%} today",
@@ -274,7 +294,7 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                 ):
                     stock = s.get(Stock, prop.stock_id)
                     alerts += 1
-                    ctx.notifier.send(
+                    u.notifier.send(
                         s,
                         "expiring",
                         f"Expires today: {prop.side.upper()} {prop.qty} {stock.symbol}",
@@ -296,19 +316,21 @@ def pre_open(settings: Settings) -> str:
         ctx = Context(settings, s)
         if not ctx.analyst.enabled:
             return "AI is turned off"
-        checked, breaks, done = 0, 0, set()
-        for pos in s.scalars(select(Position).where(Position.status == "open")):
-            if pos.stock_id in done:
-                continue
-            done.add(pos.stock_id)
-            review = ctx.analyst.news_check(s, pos, today)
+        breaks = 0
+        # One AI check per stock, shared by every user who holds it.
+        reviews: dict[int, AIReview | None] = {}
+        for pos in s.scalars(select(Position).where(Position.status == "open").order_by(Position.id)):
+            first = pos.stock_id not in reviews
+            if first:
+                reviews[pos.stock_id] = ctx.analyst.news_check(s, pos, today)
+            review = reviews[pos.stock_id]
             if review is None:
                 continue
-            checked += 1
             stock = s.get(Stock, pos.stock_id)
-            if review.verdict in ("thesis_break", "warning"):
+            if first:
                 breaks += review.verdict == "thesis_break"
-                ctx.notifier.send(
+            if review.verdict in ("thesis_break", "warning"):
+                ctx.user(s.get(Portfolio, pos.portfolio_id).user_id).notifier.send(
                     s,
                     "thesis_break" if review.verdict == "thesis_break" else "large_move",
                     f"{'Thesis break' if review.verdict == 'thesis_break' else 'News'}: {stock.symbol}",
@@ -316,7 +338,8 @@ def pre_open(settings: Settings) -> str:
                     f"/stocks/{stock.symbol}",
                     dedupe_key=f"news:{review.id}",
                 )
-        return f"{checked} positions checked, {breaks} thesis breaks"
+        checked = sum(r is not None for r in reviews.values())
+        return f"{checked} stocks checked, {breaks} thesis breaks"
 
 
 def weekly(settings: Settings) -> str:
@@ -327,22 +350,29 @@ def weekly(settings: Settings) -> str:
         if ctx.analyst.enabled:
             stocks = list(s.scalars(select(Stock).where(Stock.active.is_(True)).order_by(Stock.symbol)))
             done = 0
-            for stock in stocks[: ctx.cfg.ai.screening_max_stocks]:
-                reason = ctx.analyst.blocked_reason(s, ctx.cfg.ai.backend)
+            for stock in stocks[: ctx.server.ai.screening_max_stocks]:
+                reason = ctx.analyst.blocked_reason(s, ctx.server.ai.backend)
                 if reason:
                     parts.append(f"screening stopped: {reason}")
                     break
                 if ctx.analyst.screen(s, stock, today) is not None:
                     done += 1
             parts.append(f"{done} stocks screened")
-        parts.append(weekly_summary(s, ctx, today))
+        sent = sum(weekly_summary(s, ctx, u, today) for u in ctx.users())
+        parts.append(f"{sent} weekly summaries sent")
     return "; ".join(parts)
 
 
-def weekly_summary(s: Session, ctx: Context, today: date) -> str:
+def weekly_summary(s: Session, ctx: Context, u: UserContext, today: date) -> bool:
+    """Send the user's weekly summary, and a reconciliation reminder per real portfolio."""
     lines = []
     week_ago = today - timedelta(days=7)
-    for pf in s.scalars(select(Portfolio)):
+    portfolios = list(
+        s.scalars(select(Portfolio).where(Portfolio.user_id == u.user.id).order_by(Portfolio.id))
+    )
+    if not portfolios:
+        return False
+    for pf in portfolios:
         val = valuation(s, pf)
         prev = s.scalar(
             select(EquitySnapshot)
@@ -362,7 +392,7 @@ def weekly_summary(s: Session, ctx: Context, today: date) -> str:
             )
         if pf.mode != "paper":
             account = "PEA" if pf.mode == "live" else "CTO"
-            ctx.notifier.send(
+            u.notifier.send(
                 s,
                 "reconciliation",
                 f"Weekly check: does Boursy match your {account}?",
@@ -374,10 +404,10 @@ def weekly_summary(s: Session, ctx: Context, today: date) -> str:
     cost = ctx.analyst.month_cost(s, "api")
     calls = s.scalar(select(AIReview.id).where(AIReview.created_at >= utcnow() - timedelta(days=7)).limit(1))
     lines.append(f"AI cost this month (API): {cost:.2f} USD{'' if calls else ' - no AI calls this week'}")
-    ctx.notifier.send(
+    u.notifier.send(
         s, "weekly_summary", "Weekly summary", "\n".join(lines), "/", dedupe_key=f"weekly:{today}"
     )
-    return "weekly summary sent"
+    return True
 
 
 # ---------------------------------------------------------------- maintenance
@@ -412,14 +442,16 @@ def notify_failure(settings: Settings) -> Callable[[str, str], None]:
     def hook(job: str, message: str) -> None:
         with session_scope() as s:
             ctx = Context(settings, s)
-            ctx.notifier.send(
-                s,
-                "job_failure",
-                f"Job failed: {job}",
-                message[:500],
-                "/system",
-                dedupe_key=f"fail:{job}:{market_today(settings.timezone)}",
-            )
+            for u in ctx.users():
+                if u.user.is_admin:
+                    u.notifier.send(
+                        s,
+                        "job_failure",
+                        f"Job failed: {job}",
+                        message[:500],
+                        "/system",
+                        dedupe_key=f"fail:{job}:{market_today(settings.timezone)}",
+                    )
 
     return hook
 

@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BellRing, Bot, CheckCircle2, Coins, RotateCcw, Save, ShieldAlert, SlidersHorizontal, Wallet, XCircle } from "lucide-react";
+import { BellRing, CheckCircle2, Coins, KeyRound, RotateCcw, Save, ShieldAlert, SlidersHorizontal, Wallet } from "lucide-react";
 import { api, post } from "../api/client";
-import type { AIStatus, AppSettings, FeeModel, SettingsResponse } from "../api/types";
-import { Badge, Button, Callout, Card, cx, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, Toggle } from "../components/ui";
+import type { AppSettings, FeeModel, SettingsResponse } from "../api/types";
+import { Badge, Button, Callout, cx, ErrorBox, Field, Input, Loading, Modal, PageHeader, Select, Toggle } from "../components/ui";
+import { EnvBadge, Section } from "../components/settings";
 import { useMode } from "../lib/mode";
 
 type Kind = "pct" | "num" | "int" | "bool";
@@ -88,7 +89,7 @@ export default function Settings() {
     <div className="space-y-5">
       <PageHeader
         title="Settings"
-        subtitle="Strategy, risk, fees, AI and notifications. Secrets stay in the server's .env file."
+        subtitle="Your portfolios, strategy, risk, fees and notifications. Other users have their own."
         action={
           <div className="flex gap-2">
             {dirty && <Button variant="ghost" onClick={() => setDraft(structuredClone(q.data.settings))}>Discard</Button>}
@@ -146,13 +147,17 @@ export default function Settings() {
         <FeeEditor fees={draft.cto_fees} presets={q.data.fee_presets} capped={false} onChange={(v) => setSection("cto_fees", v)} />
       </Section>
 
-      <AISection draft={draft} setDraft={setDraft} data={q.data} />
-
       <Section icon={<BellRing className="h-4 w-4" />} title="Notifications">
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-3">
-            <Toggle label="Push (ntfy)" hint={env.ntfy_topic ? `Server ${env.ntfy_url}` : "Set BOURSY_NTFY_TOPIC in .env"} checked={draft.notify.push} onChange={(v) => setSection("notify", { ...draft.notify, push: v })} />
-            <Toggle label="Email" hint={env.smtp ? "SMTP configured" : "Set BOURSY_SMTP_* and BOURSY_MAIL_TO in .env"} checked={draft.notify.email} onChange={(v) => setSection("notify", { ...draft.notify, email: v })} />
+            <Toggle label="Push (ntfy)" hint={`Server ${env.ntfy_url}`} checked={draft.notify.push} onChange={(v) => setSection("notify", { ...draft.notify, push: v })} />
+            <Field label="Your ntfy topic" hint="Subscribe to it in the ntfy app. Anyone who knows it can read it: make it hard to guess.">
+              <Input value={draft.notify.ntfy_topic} placeholder="boursy-…" onChange={(e) => setSection("notify", { ...draft.notify, ntfy_topic: e.target.value.trim() })} />
+            </Field>
+            <Toggle label="Email" hint={env.smtp ? "SMTP server configured" : "An admin must set the SMTP server in Admin"} checked={draft.notify.email} onChange={(v) => setSection("notify", { ...draft.notify, email: v })} />
+            <Field label="Your email address">
+              <Input type="email" value={draft.notify.mail_to} onChange={(e) => setSection("notify", { ...draft.notify, mail_to: e.target.value.trim() })} />
+            </Field>
             <Toggle label="Notify paper proposals too" checked={draft.notify.paper_proposals} onChange={(v) => setSection("notify", { ...draft.notify, paper_proposals: v })} />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -165,28 +170,14 @@ export default function Settings() {
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <EnvBadge ok={env.ntfy_topic} label="ntfy topic" />
-          <EnvBadge ok={env.smtp} label="SMTP" />
+          <EnvBadge ok={!!draft.notify.ntfy_topic} label="ntfy topic" />
+          <EnvBadge ok={env.smtp && !!draft.notify.mail_to} label="email" />
           <EnvBadge ok={!!env.public_url} label="public URL" />
           <TestNotification />
         </div>
       </Section>
+      <AccountSection />
     </div>
-  );
-}
-
-function Section({ icon, title, subtitle, children }: { icon: ReactNode; title: string; subtitle?: string; children: ReactNode }) {
-  return (
-    <Card>
-      <div className="mb-4">
-        <h2 className="flex items-center gap-2 text-base font-semibold text-white">
-          <span className="text-emerald-400">{icon}</span>
-          {title}
-        </h2>
-        {subtitle && <p className="mt-0.5 text-sm text-slate-500">{subtitle}</p>}
-      </div>
-      {children}
-    </Card>
   );
 }
 
@@ -302,85 +293,40 @@ function FeeExamples({ fees }: { fees: FeeModel }) {
   );
 }
 
-function AISection({ draft, setDraft, data }: { draft: AppSettings; setDraft: (s: AppSettings) => void; data: SettingsResponse }) {
-  const status = useQuery({ queryKey: ["ai-status"], queryFn: () => api<AIStatus>("/ai/status") });
-  const ai = draft.ai;
-  const set = (v: Partial<AppSettings["ai"]>) => setDraft({ ...draft, ai: { ...ai, ...v } });
-  const tasks = [
-    { key: "screening", label: "Weekly screening" },
-    { key: "signal_review", label: "Signal review" },
-    { key: "news_check", label: "Pre-open news check" },
-  ] as const;
+function AccountSection() {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const m = useMutation({
+    mutationFn: () => post("/auth/password", { current, new: next }),
+    onSuccess: () => {
+      setCurrent("");
+      setNext("");
+    },
+  });
   return (
-    <Section icon={<Bot className="h-4 w-4" />} title="AI analyst" subtitle="Claude reviews news and events. It never places orders; risk rules have the last word.">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="Backend">
-          <Select value={ai.backend} onChange={(e) => set({ backend: e.target.value as AppSettings["ai"]["backend"] })}>
-            <option value="none">Off (technical signals only)</option>
-            <option value="api">Anthropic API (pay per use)</option>
-            <option value="subscription">Claude subscription (Claude Code)</option>
-          </Select>
+    <Section icon={<KeyRound className="h-4 w-4" />} title="Account">
+      <form
+        className="grid gap-4 sm:grid-cols-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          m.mutate();
+        }}
+      >
+        <Field label="Current password">
+          <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
         </Field>
-        <Field label="Monthly budget, API (USD)">
-          <Input type="number" step="any" value={ai.monthly_budget_usd} onChange={(e) => set({ monthly_budget_usd: Number(e.target.value) })} />
+        <Field label="New password" hint="8 characters or more">
+          <Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
         </Field>
-        <Field label="Daily calls, subscription">
-          <Input type="number" value={ai.daily_call_cap} onChange={(e) => set({ daily_call_cap: Number(e.target.value) })} />
-        </Field>
-        <Field label="Web searches per call">
-          <Input type="number" value={ai.web_search_max_uses} onChange={(e) => set({ web_search_max_uses: Number(e.target.value) })} />
-        </Field>
-        <Field label="Stocks screened per week">
-          <Input type="number" value={ai.screening_max_stocks} onChange={(e) => set({ screening_max_stocks: Number(e.target.value) })} />
-        </Field>
-        <div className="flex items-end pb-2">
-          <Toggle label="Fall back to the API" hint="When the subscription fails" checked={ai.fallback_to_api} onChange={(v) => set({ fallback_to_api: v })} />
+        <div className="flex items-end gap-3 pb-0.5">
+          <Button type="submit" disabled={!current || next.length < 8} loading={m.isPending}>
+            Change password
+          </Button>
+          {m.isSuccess && <span className="text-xs text-emerald-300">Changed.</span>}
         </div>
-      </div>
-      <div className="mt-5 grid gap-3 sm:grid-cols-3">
-        {tasks.map((t) => (
-          <div key={t.key} className="space-y-2 rounded-xl bg-slate-950/40 p-3 ring-1 ring-inset ring-slate-800">
-            <div className="text-sm font-medium text-slate-200">{t.label}</div>
-            <Select value={ai[t.key].model} onChange={(e) => set({ [t.key]: { ...ai[t.key], model: e.target.value } })}>
-              {data.models.map((m) => (
-                <option key={m} value={m}>{m} ({data.prices[m]?.input}/{data.prices[m]?.output} $)</option>
-              ))}
-            </Select>
-            <Select value={ai[t.key].effort} onChange={(e) => set({ [t.key]: { ...ai[t.key], effort: e.target.value as "medium" } })}>
-              {["low", "medium", "high", "xhigh", "max"].map((x) => (
-                <option key={x} value={x}>effort {x}</option>
-              ))}
-            </Select>
-          </div>
-        ))}
-      </div>
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <EnvBadge ok={data.env.anthropic_api_key} label="ANTHROPIC_API_KEY" />
-        <EnvBadge ok={data.env.claude_code_oauth_token} label="CLAUDE_CODE_OAUTH_TOKEN" />
-        {status.data && (
-          <span className={cx("text-xs", status.data.available ? "text-emerald-300" : "text-slate-500")}>
-            {status.data.available ? "AI available" : status.data.reason}
-          </span>
-        )}
-      </div>
-      {ai.backend === "subscription" && !data.env.claude_code_oauth_token && (
-        <div className="mt-3">
-          <Callout tone="sky">
-            On your PC, run <code className="rounded bg-slate-800 px-1">claude setup-token</code>, then put the token in the server's{" "}
-            <code className="rounded bg-slate-800 px-1">.env</code> as <code className="rounded bg-slate-800 px-1">CLAUDE_CODE_OAUTH_TOKEN</code> and restart the container.
-            Personal use only.
-          </Callout>
-        </div>
-      )}
+      </form>
+      {m.error && <div className="mt-3"><ErrorBox error={m.error} /></div>}
     </Section>
-  );
-}
-
-function EnvBadge({ ok, label }: { ok: boolean; label: string }) {
-  return (
-    <Badge tone={ok ? "emerald" : "slate"}>
-      {ok ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />} {label}
-    </Badge>
   );
 }
 

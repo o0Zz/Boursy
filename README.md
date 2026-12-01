@@ -30,7 +30,7 @@ CI publishes a multi-arch image (amd64 + arm64) to `ghcr.io/o0zz/boursy`. On the
 ```sh
 mkdir boursy && cd boursy
 # copy docker-compose.yml and .env.example here
-cp .env.example .env                     # set BOURSY_APP_PASSWORD
+cp .env.example .env                     # set BOURSY_APP_PASSWORD (first login: user "owner")
 docker compose pull
 docker compose up -d
 ```
@@ -134,7 +134,8 @@ Every job can also be run from the System page.
 
 ## AI analyst setup
 
-Pick the backend in Settings > AI analyst, then set the matching secret in `.env` and restart:
+An admin picks the backend in Admin > AI analyst and pastes the matching secret there (or sets it in
+`.env`). The AI is shared: one review per stock serves every user.
 
 - **API:** `ANTHROPIC_API_KEY`. Cost is computed from token usage; calls stop at the monthly budget.
 - **Subscription:** run `claude setup-token` on your PC and set `CLAUDE_CODE_OAUTH_TOKEN`. The image
@@ -145,9 +146,15 @@ With AI off, the strategy runs on technical signals only and proposals say so.
 
 ## Notifications
 
-Push through [ntfy](https://ntfy.sh): set `BOURSY_NTFY_TOPIC` to a long random name and subscribe to it
-in the ntfy app. Email through any SMTP server (`BOURSY_SMTP_*`, `BOURSY_MAIL_TO`). Use the test
-button in Settings.
+An admin sets the ntfy server and the SMTP server in Admin (or `BOURSY_NTFY_*`, `BOURSY_SMTP_*` in
+`.env`). Each user then sets, in Settings > Notifications, their own ntfy topic (a long random name,
+subscribed in the ntfy app) and email address, and checks them with the test button.
+
+## Users
+
+The first start creates the admin `owner`, with the password `BOURSY_APP_PASSWORD`. Admins add users
+in Admin. Each user has their own portfolios (paper, PEA, CTO), settings, proposals, backtests and
+notifications; the watchlist, prices and AI reviews are shared. Change your password in Settings.
 
 ## Disclaimer
 

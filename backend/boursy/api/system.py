@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from boursy import __version__
-from boursy.api.auth import require_user
+from boursy.api.auth import require_admin, require_user
 from boursy.db.models import DailyBar, JobRun, Stock
 from boursy.db.session import get_db
 from boursy.scheduler.jobs import (
@@ -57,7 +57,7 @@ def status(request: Request, db: Session = Depends(get_db)) -> dict:
     }
 
 
-@router.get("/jobs")
+@router.get("/jobs", dependencies=[Depends(require_admin)])  # messages show every user's values
 def jobs(limit: int = 50, db: Session = Depends(get_db)) -> list[dict]:
     runs = db.scalars(select(JobRun).order_by(JobRun.id.desc()).limit(min(limit, 500))).all()
     return [
@@ -97,7 +97,7 @@ JOBS = {
 }
 
 
-@router.post("/run/{job}", status_code=202)
+@router.post("/run/{job}", status_code=202, dependencies=[Depends(require_admin)])
 def run_now(job: str, request: Request, background: BackgroundTasks) -> dict:
     """Run a scheduled job now, in the background. Trading days are not checked for `trading`."""
     settings, provider = request.app.state.settings, request.app.state.provider

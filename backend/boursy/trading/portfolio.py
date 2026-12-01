@@ -1,6 +1,6 @@
 """Portfolios, positions, fills and valuation.
 
-Three portfolios at most: "paper" simulates the PEA, "live" is the real PEA and "cto" the real
+Each user has three portfolios at most: "paper" simulates the PEA, "live" is the real PEA and "cto" the real
 compte-titres ordinaire. Both real ones are semi-automatic: the user places the orders and records fills.
 
 Cash and P&L are in EUR. Prices, limits and stops are in the stock's own currency, converted with
@@ -43,12 +43,14 @@ def may_hold(mode: str, stock: Stock) -> bool:
     return not is_pea(mode) or stock.pea_eligible
 
 
-def get_portfolio(session: Session, mode: str) -> Portfolio | None:
-    return session.scalar(select(Portfolio).where(Portfolio.mode == mode))
+def get_portfolio(session: Session, user_id: int, mode: str) -> Portfolio | None:
+    return session.scalar(select(Portfolio).where(Portfolio.user_id == user_id, Portfolio.mode == mode))
 
 
-def create_portfolio(session: Session, mode: str, capital: float, today: date) -> Portfolio:
-    pf = Portfolio(mode=mode, name=NAMES[mode], cash=capital, peak_value=capital, started_on=today)
+def create_portfolio(session: Session, user_id: int, mode: str, capital: float, today: date) -> Portfolio:
+    pf = Portfolio(
+        user_id=user_id, mode=mode, name=NAMES[mode], cash=capital, peak_value=capital, started_on=today
+    )
     session.add(pf)
     session.flush()
     session.add(CashMovement(portfolio_id=pf.id, amount=capital, on=today, note="Starting capital"))
@@ -83,7 +85,7 @@ def apply_starting_capital(session: Session, pf: Portfolio, capital: float) -> b
     return True
 
 
-def ensure_portfolios(session: Session, cfg: AppSettings, today: date) -> list[Portfolio]:
+def ensure_portfolios(session: Session, user_id: int, cfg: AppSettings, today: date) -> list[Portfolio]:
     """Create the enabled portfolios that do not exist yet; return the enabled ones.
 
     A portfolio that exists but has not been used yet takes the configured starting capital.
@@ -94,24 +96,29 @@ def ensure_portfolios(session: Session, cfg: AppSettings, today: date) -> list[P
         ("live", cfg.portfolios.live_enabled, cfg.portfolios.live_capital),
         ("cto", cfg.portfolios.cto_enabled, cfg.portfolios.cto_capital),
     ):
-        pf = get_portfolio(session, mode)
+        pf = get_portfolio(session, user_id, mode)
         if pf is not None:
             apply_starting_capital(session, pf, capital)
         if not enabled:
             continue
-        out.append(pf or create_portfolio(session, mode, capital, today))
+        out.append(pf or create_portfolio(session, user_id, mode, capital, today))
     return out
 
 
-def reset_portfolio(session: Session, pf: Portfolio, capital: float, today: date) -> Portfolio:
-    """Delete every trade, position, proposal and snapshot of the portfolio and start again."""
-    mode = pf.mode
+def delete_portfolio(session: Session, pf: Portfolio) -> None:
+    """Delete the portfolio with every trade, position, proposal and snapshot (children first)."""
     for model in (Trade, Proposal, EquitySnapshot, CashMovement):
         session.execute(delete(model).where(model.portfolio_id == pf.id))
     session.execute(delete(Position).where(Position.portfolio_id == pf.id))
     session.delete(pf)
     session.commit()
-    return create_portfolio(session, mode, capital, today)
+
+
+def reset_portfolio(session: Session, pf: Portfolio, capital: float, today: date) -> Portfolio:
+    """Delete everything in the portfolio and start again."""
+    user_id, mode = pf.user_id, pf.mode
+    delete_portfolio(session, pf)
+    return create_portfolio(session, user_id, mode, capital, today)
 
 
 def open_positions(session: Session, pf: Portfolio) -> list[Position]:

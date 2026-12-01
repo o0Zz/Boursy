@@ -42,8 +42,8 @@ def merged_settings(base: AppSettings, overrides: dict) -> AppSettings:
     return AppSettings.model_validate(data)
 
 
-def start_backtest(session: Session, params: dict) -> int:
-    run = BacktestRun(params=params)
+def start_backtest(session: Session, user_id: int, params: dict) -> int:
+    run = BacktestRun(user_id=user_id, params=params)
     session.add(run)
     session.commit()
     thread = threading.Thread(target=execute_backtest, args=(run.id,), name=f"backtest-{run.id}", daemon=True)
@@ -57,7 +57,7 @@ def execute_backtest(run_id: int) -> None:
             with session_scope() as s:
                 run = s.get(BacktestRun, run_id)
                 params = dict(run.params)
-                cfg = merged_settings(load_app_settings(s), params)
+                cfg = merged_settings(load_app_settings(s, run.user_id), params)
                 instruments = load_instruments(s, params.get("symbols"))
             result = run_backtest(
                 instruments,

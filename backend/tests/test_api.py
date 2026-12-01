@@ -19,7 +19,8 @@ def test_wrong_password(client):
 
 
 def test_login_logout(auth_client):
-    assert auth_client.get("/api/auth/me").json() == {"user": "owner"}
+    me = auth_client.get("/api/auth/me").json()
+    assert (me["username"], me["is_admin"]) == ("owner", True)
     auth_client.post("/api/auth/logout")
     assert auth_client.get("/api/auth/me").status_code == 401
 

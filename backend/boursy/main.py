@@ -20,6 +20,7 @@ from boursy.data.yahoo import YahooProvider
 from boursy.db.session import init_db, new_session
 from boursy.scheduler.jobs import start_scheduler
 from boursy.universe.seed import seed_universe
+from boursy.users import bootstrap
 
 log = logging.getLogger("boursy")
 
@@ -54,10 +55,9 @@ def create_app(settings: Settings | None = None, provider: MarketDataProvider | 
         init_db(settings.db_url)
         with new_session() as s:
             added = seed_universe(s)
+            bootstrap(s, settings)
         if added:
             log.info("Seeded universe with %d stocks", added)
-        if not settings.app_password:
-            log.warning("BOURSY_APP_PASSWORD is empty: login is impossible until it is set")
         app.state.scheduler = start_scheduler(settings, provider) if settings.scheduler_enabled else None
         try:
             yield
@@ -79,6 +79,7 @@ def create_app(settings: Settings | None = None, provider: MarketDataProvider | 
     )
     app.include_router(system.public)
     app.include_router(auth.router)
+    app.include_router(auth.users)
     app.include_router(stocks.router)
     app.include_router(system.router)
     app.include_router(portfolio.router)

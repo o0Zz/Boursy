@@ -1,4 +1,8 @@
-"""Push (ntfy) and email (SMTP) notifications, logged in the `notifications` table."""
+"""Push (ntfy) and email (SMTP) notifications, logged in the `notifications` table.
+
+The servers are shared (environment, or server settings in the dashboard); the ntfy topic, the email
+address and the on/off switches belong to each user.
+"""
 
 import logging
 import smtplib
@@ -30,17 +34,19 @@ ROUTING: dict[str, tuple[str | None, bool]] = {
 
 
 class Notifier:
-    def __init__(self, settings: Settings, params: NotifyParams):
+    def __init__(self, settings: Settings, params: NotifyParams, user_id: int | None):
+        """`settings` are the effective ones (see appconfig.effective_settings)."""
         self.s = settings
         self.p = params
+        self.user_id = user_id
 
     @property
     def push_configured(self) -> bool:
-        return bool(self.s.ntfy_topic)
+        return bool(self.p.ntfy_topic)
 
     @property
     def email_configured(self) -> bool:
-        return bool(self.s.smtp_host and self.s.mail_to)
+        return bool(self.s.smtp_host and self.p.mail_to)
 
     def send(
         self,
@@ -53,11 +59,15 @@ class Notifier:
     ) -> Notification | None:
         """Send on the channels configured for `kind`. With `dedupe_key`, send at most once."""
         if dedupe_key and session.scalar(
-            select(Notification.id).where(Notification.dedupe_key == dedupe_key)
+            select(Notification.id).where(
+                Notification.dedupe_key == dedupe_key, Notification.user_id.is_(self.user_id)
+            )
         ):
             return None
         priority, email = ROUTING.get(kind, ("default", False))
-        row = Notification(kind=kind, title=title[:256], body=body, dedupe_key=dedupe_key)
+        row = Notification(
+            user_id=self.user_id, kind=kind, title=title[:256], body=body, dedupe_key=dedupe_key
+        )
         errors = []
         link = f"{self.s.public_url.rstrip('/')}{path}" if self.s.public_url else None
         if priority and self.p.push and self.push_configured:
@@ -88,7 +98,7 @@ class Notifier:
             headers["Actions"] = f"view, Open Boursy, {link}"
         if self.s.ntfy_token:
             headers["Authorization"] = f"Bearer {self.s.ntfy_token}"
-        url = f"{self.s.ntfy_url.rstrip('/')}/{self.s.ntfy_topic}"
+        url = f"{self.s.ntfy_url.rstrip('/')}/{self.p.ntfy_topic}"
         r = httpx.post(url, content=body.encode("utf-8"), headers=headers, timeout=15)
         r.raise_for_status()
 
@@ -96,7 +106,7 @@ class Notifier:
         msg = EmailMessage()
         msg["Subject"] = f"[Boursy] {subject}"
         msg["From"] = self.s.smtp_from or self.s.smtp_user
-        msg["To"] = self.s.mail_to
+        msg["To"] = self.p.mail_to
         msg.set_content(body)
         if self.s.smtp_port == 465:
             server = smtplib.SMTP_SSL(self.s.smtp_host, self.s.smtp_port, timeout=20)

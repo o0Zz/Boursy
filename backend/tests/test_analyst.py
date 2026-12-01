@@ -241,14 +241,8 @@ def test_subscription_backend_errors(tmp_path):
 
 def test_notifier_push_email_and_dedupe(session, tmp_path, monkeypatch):
     sent = {"push": [], "email": []}
-    settings = Settings(
-        data_dir=tmp_path,
-        ntfy_topic="boursy-test",
-        smtp_host="smtp.test",
-        mail_to="me@test",
-        public_url="https://b.test",
-    )
-    n = Notifier(settings, NotifyParams())
+    settings = Settings(data_dir=tmp_path, smtp_host="smtp.test", public_url="https://b.test")
+    n = Notifier(settings, NotifyParams(ntfy_topic="boursy-test", mail_to="me@test"), 1)
     monkeypatch.setattr(n, "_push", lambda title, body, prio, link: sent["push"].append((title, prio, link)))
     monkeypatch.setattr(n, "_email", lambda subject, body: sent["email"].append(subject))
 
@@ -266,3 +260,6 @@ def test_notifier_push_email_and_dedupe(session, tmp_path, monkeypatch):
     row = n.send(session, "job_failure", "Job failed", "x")
     assert row.push_status == "failed" and "ntfy down" in row.error
     assert len(session.scalars(select(Notification)).all()) == 3
+    # Deduplication is per user: another user gets the same alert.
+    other = Notifier(settings, NotifyParams(), None)
+    assert other.send(session, "proposal", "BUY 3 SAN.PA", "body", dedupe_key="p1") is not None

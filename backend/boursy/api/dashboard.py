@@ -14,10 +14,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from boursy.api.auth import require_user
+from boursy.api.auth import current_user, require_user
 from boursy.appconfig import ChartRange, DashboardParams, load_app_settings, save_app_settings
 from boursy.data.provider import DataError
-from boursy.db.models import Stock
+from boursy.db.models import Stock, User
 from boursy.db.session import get_db
 from boursy.timeutil import utcnow
 from boursy.universe import boursorama
@@ -95,15 +95,17 @@ def cached_chart(provider, symbol: str, rng: str) -> dict:
 
 
 @router.get("")
-def get_dashboard(db: Session = Depends(get_db)) -> dict:
-    return load_app_settings(db).dashboard.model_dump(mode="json")
+def get_dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    return load_app_settings(db, user.id).dashboard.model_dump(mode="json")
 
 
 @router.put("")
-def put_dashboard(body: DashboardParams, db: Session = Depends(get_db)) -> dict:
-    cfg = load_app_settings(db)
+def put_dashboard(
+    body: DashboardParams, db: Session = Depends(get_db), user: User = Depends(current_user)
+) -> dict:
+    cfg = load_app_settings(db, user.id)
     cfg.dashboard = body
-    save_app_settings(db, cfg)
+    save_app_settings(db, user.id, cfg)
     return body.model_dump(mode="json")
 
 

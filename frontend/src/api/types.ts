@@ -312,21 +312,12 @@ export interface AppSettings {
   risk: Record<string, number>;
   fees: FeeModel;
   cto_fees: FeeModel;
-  ai: {
-    backend: "none" | "api" | "subscription";
-    screening: AITask;
-    signal_review: AITask;
-    news_check: AITask;
-    monthly_budget_usd: number;
-    daily_call_cap: number;
-    web_search_max_uses: number;
-    fallback_to_api: boolean;
-    screening_max_stocks: number;
-  };
   notify: {
     push: boolean;
     email: boolean;
     paper_proposals: boolean;
+    ntfy_topic: string;
+    mail_to: string;
     large_move_core: number;
     large_move_growth: number;
   };
@@ -349,7 +340,6 @@ export interface SettingsResponse {
   env: {
     anthropic_api_key: boolean;
     claude_code_oauth_token: boolean;
-    ntfy_topic: boolean;
     ntfy_url: string;
     smtp: boolean;
     public_url: string;
@@ -410,4 +400,45 @@ export interface ChartData {
   points: { time: number; value: number }[];
   last: number;
   change_pct: number | null;
+}
+
+export interface AIParams {
+  backend: "none" | "api" | "subscription";
+  screening: AITask;
+  signal_review: AITask;
+  news_check: AITask;
+  monthly_budget_usd: number;
+  daily_call_cap: number;
+  web_search_max_uses: number;
+  fallback_to_api: boolean;
+  screening_max_stocks: number;
+}
+
+export interface Me {
+  id: number;
+  username: string;
+  is_admin: boolean;
+  created_at: string;
+}
+
+export type SecretField = "ntfy_token" | "smtp_password" | "anthropic_api_key" | "claude_code_oauth_token";
+
+export interface ServerSettings {
+  public_url: string;
+  ntfy_url: string;
+  ntfy_token: string | null;
+  smtp_host: string;
+  smtp_port: number | null;
+  smtp_user: string;
+  smtp_password: string | null;
+  smtp_from: string;
+  anthropic_api_key: string | null;
+  claude_code_oauth_token: string | null;
+  ai: AIParams;
+}
+
+export interface ServerSettingsResponse {
+  server: ServerSettings;
+  secrets: Record<SecretField, { saved: boolean; env: boolean }>;
+  env: { public_url: string; ntfy_url: string; smtp_host: string; smtp_port: number; smtp_user: string; smtp_from: string };
 }

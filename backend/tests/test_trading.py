@@ -12,6 +12,7 @@ from boursy.trading.portfolio import TradingError, apply_buy, ensure_portfolios,
 from boursy.universe.seed import make_stock
 from tests.helpers import add_bar, store_bars, uptrend_with_pullback
 
+OWNER = 1  # the first user, created by the migrations
 D0 = date(2026, 11, 10)  # Tuesday: buy setup on the close
 D1 = date(2026, 11, 11)
 D2 = date(2026, 11, 12)
@@ -27,12 +28,12 @@ def session(tmp_path):
 
 def paper_setup(session, capital=10_000.0, **overrides):
     cfg = AppSettings.model_validate({"portfolios": {"paper_capital": capital}, **overrides})
-    save_app_settings(session, cfg)
+    save_app_settings(session, OWNER, cfg)
     stock = make_stock("SAN.PA", "Sanofi", "FR", "core")
     session.add(stock)
     session.commit()
     store_bars(session, stock, uptrend_with_pullback(D0))
-    pf = ensure_portfolios(session, cfg, D0)[0]
+    pf = ensure_portfolios(session, OWNER, cfg, D0)[0]
     return cfg, stock, pf
 
 
@@ -228,19 +229,19 @@ def test_reject_and_watchlist_research(auth_client, settings):
     san = next(x for x in auth_client.get("/api/stocks").json() if x["symbol"] == "SAN.PA")
     assert san["last_signal"]["side"] == "buy" and san["trend"] == "up"
     s.close()
-    pf = get_portfolio(new_session(), "paper")
+    pf = get_portfolio(new_session(), OWNER, "paper")
     assert pf is not None
 
 
 def test_new_starting_capital_applies_until_first_use(session):
     cfg = AppSettings.model_validate({"portfolios": {"paper_capital": 200}})
-    pf = ensure_portfolios(session, cfg, D0)[0]
+    pf = ensure_portfolios(session, OWNER, cfg, D0)[0]
     session.add(EquitySnapshot(portfolio_id=pf.id, date=D0, value=200, cash=200, invested=200))
     session.commit()
 
     cfg.portfolios.paper_capital = 10_000
     cfg.portfolios.paper_enabled = False
-    assert ensure_portfolios(session, cfg, D1) == []  # applied even while turned off
+    assert ensure_portfolios(session, OWNER, cfg, D1) == []  # applied even while turned off
     assert pf.cash == pf.peak_value == 10_000
     assert valuation(session, pf).value == 10_000
     assert session.scalar(select(EquitySnapshot).where(EquitySnapshot.portfolio_id == pf.id)) is None
@@ -262,7 +263,7 @@ def test_new_starting_capital_applies_until_first_use(session):
     )
     session.commit()
     cfg.portfolios.paper_capital = 500
-    ensure_portfolios(session, cfg, D2)
+    ensure_portfolios(session, OWNER, cfg, D2)
     assert pf.cash == 10_000  # used portfolio: change it with a cash movement or a restart
 
 
@@ -278,7 +279,7 @@ def test_cto_takes_what_the_pea_cannot_hold(session):
             }
         }
     )
-    save_app_settings(session, cfg)
+    save_app_settings(session, OWNER, cfg)
     san = make_stock("SAN.PA", "Sanofi", "FR", "core")
     orcl = make_stock("ORCL", "Oracle", "US", "core")
     session.add_all([san, orcl])
@@ -286,7 +287,7 @@ def test_cto_takes_what_the_pea_cannot_hold(session):
     assert (orcl.exchange, orcl.currency, orcl.pea_eligible) == ("XNYS", "USD", False)
     for stock in (san, orcl):
         store_bars(session, stock, uptrend_with_pullback(D0))
-    pfs = {pf.mode: pf for pf in ensure_portfolios(session, cfg, D0)}
+    pfs = {pf.mode: pf for pf in ensure_portfolios(session, OWNER, cfg, D0)}
     assert set(pfs) == {"paper", "live", "cto"}
 
     live = run_day(session, pfs["live"], cfg, D0)
@@ -305,9 +306,9 @@ def test_post_close_runs_pea_then_us_job_runs_cto(auth_client, settings):
     from boursy.scheduler.jobs import PEA_MODES, run_trading
 
     s = new_session()
-    cfg = load_app_settings(s)
+    cfg = load_app_settings(s, OWNER)
     cfg.portfolios.cto_enabled = True
-    save_app_settings(s, cfg)
+    save_app_settings(s, OWNER, cfg)
     s.close()
     assert "cto" not in run_trading(settings, D0, PEA_MODES)
-    assert run_trading(settings, D0, ("cto",)).startswith("cto:")
+    assert run_trading(settings, D0, ("cto",)).startswith("owner cto:")
