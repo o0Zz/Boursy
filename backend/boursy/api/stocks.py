@@ -149,7 +149,11 @@ def add_stock_from_link(body: LinkIn, request: Request, db: Session = Depends(ge
     try:
         stock = make_stock(symbol, listing.name, listing.country, "core" if listing.is_tracker else "growth")
     except ValueError as exc:  # e.g. a US listing: fine on the dashboard, not in the PEA watchlist
-        raise HTTPException(status_code=422, detail=f"{listing.name} ({listing.market}): {exc}") from exc
+        raise HTTPException(
+            status_code=422,
+            detail=f"{listing.name} is listed on {listing.market}: the watchlist only takes European "
+            "listings (PEA). Add it on the Dashboard to follow its chart.",
+        ) from exc
     stock.pea_eligible = listing.pea_eligible
 
     today = utcnow().date()
