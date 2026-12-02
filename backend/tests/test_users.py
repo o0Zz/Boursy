@@ -1,12 +1,10 @@
 import pytest
 from sqlalchemy import select
 
-from boursy.appconfig import load_app_settings
-from boursy.config import Settings
-from boursy.db.models import AppConfig, Portfolio, User
+from boursy.db.models import AppConfig, Portfolio
 from boursy.db.session import init_db, new_session
 from boursy.scheduler.jobs import run_trading
-from boursy.users import bootstrap, check_password, hash_password
+from boursy.users import check_password, hash_password
 from tests.conftest import PASSWORD
 from tests.helpers import store_bars, uptrend_with_pullback
 from tests.test_trading import D0
@@ -122,17 +120,21 @@ def test_server_settings_keep_secrets(auth_client):
     assert cleared["secrets"]["smtp_password"]["saved"] is False
 
 
-def test_bootstrap_sets_owner_password_once(session, tmp_path):
-    settings = Settings(data_dir=tmp_path, app_password="env-pass-1", ntfy_topic="topic-x", mail_to="me@x")
-    bootstrap(session, settings)
-    owner = session.scalar(select(User).where(User.username == "owner"))
-    assert check_password("env-pass-1", owner.password_hash)
-    notify = load_app_settings(session, owner.id).notify
-    assert (notify.ntfy_topic, notify.mail_to) == ("topic-x", "me@x")
-    owner.password_hash = hash_password("changed-in-ui")
-    session.commit()
-    bootstrap(session, settings)
-    assert check_password("changed-in-ui", owner.password_hash)
+def test_first_start_sets_up_the_admin(client):
+    assert client.get("/api/auth/setup").json() == {"needed": True}
+    # The placeholder admin has no password: nobody can sign in with it.
+    assert client.post("/api/auth/login", json={"username": "admin", "password": ""}).status_code in (
+        401,
+        422,
+    )
+    assert client.post("/api/auth/setup", json={"username": "Me", "password": "short"}).status_code == 422
+    me = client.post("/api/auth/setup", json={"username": "Me", "password": PASSWORD}).json()
+    assert (me["username"], me["is_admin"]) == ("me", True)
+    assert client.get("/api/auth/me").json()["username"] == "me"  # logged in
+    assert client.get("/api/auth/setup").json() == {"needed": False}
+    again = client.post("/api/auth/setup", json={"username": "mallory", "password": "mallory-pass"})
+    assert again.status_code == 422
+    assert login(client, "me", PASSWORD).status_code == 200
 
 
 def test_sessions_end_on_delete_and_password_change(auth_client, client_factory):

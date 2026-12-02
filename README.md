@@ -30,7 +30,7 @@ CI publishes a multi-arch image (amd64 + arm64) to `ghcr.io/o0zz/boursy`. On the
 ```sh
 mkdir boursy && cd boursy
 # copy docker-compose.yml and .env.example here
-cp .env.example .env                     # set BOURSY_APP_PASSWORD (first login: user "owner")
+cp .env.example .env                     # all optional
 docker compose pull
 docker compose up -d
 ```
@@ -95,7 +95,7 @@ Backend (Python 3.12, managed with [uv](https://docs.astral.sh/uv/)):
 cd backend
 uv sync
 uv run pytest
-BOURSY_APP_PASSWORD=dev uv run uvicorn boursy.main:app --reload --port 8000
+uv run uvicorn boursy.main:app --reload --port 8000
 ```
 
 After changing `boursy/db/models.py`, generate a migration, read it, and commit it with the change.
@@ -152,8 +152,9 @@ subscribed in the ntfy app) and email address, and checks them with the test but
 
 ## Users
 
-The first start creates the admin `owner`, with the password `BOURSY_APP_PASSWORD`. Admins add users
-in Admin. Each user has their own portfolios (paper, PEA, CTO), settings, proposals, backtests and
+On the first start, the login page asks for the name and password of the admin account (open it
+right after installing: until then, anyone who reaches the page can create that account). Admins add
+users in Admin. Each user has their own portfolios (paper, PEA, CTO), settings, proposals, backtests and
 notifications; the watchlist, prices and AI reviews are shared. Change your password in Settings.
 
 ## Disclaimer

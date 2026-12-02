@@ -15,7 +15,6 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="BOURSY_", env_file=(_REPO_ENV, ".env"), extra="ignore")
 
     data_dir: Path = Path("./data")
-    app_password: str = ""
     session_secret: str = ""
     cookie_secure: bool = False
     timezone: str = "Europe/Paris"
@@ -29,7 +28,6 @@ class Settings(BaseSettings):
 
     # Push notifications (ntfy)
     ntfy_url: str = "https://ntfy.sh"
-    ntfy_topic: str = ""
     ntfy_token: str = ""
     # Email (SMTP)
     smtp_host: str = ""
@@ -37,7 +35,6 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
-    mail_to: str = ""
 
     # Claude. The API key is read from ANTHROPIC_API_KEY too; the subscription token comes from
     # `claude setup-token`.

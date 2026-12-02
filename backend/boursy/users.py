@@ -10,8 +10,6 @@ import secrets
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from boursy.appconfig import load_app_settings, save_app_settings
-from boursy.config import Settings
 from boursy.db.models import AppConfig, BacktestRun, Notification, Portfolio, User, new_session_key
 from boursy.trading.portfolio import delete_portfolio
 
@@ -97,24 +95,41 @@ def delete_user(session: Session, user: User) -> None:
     session.commit()
 
 
-def bootstrap(session: Session, settings: Settings) -> None:
-    """Make sure a first admin exists and can log in with BOURSY_APP_PASSWORD.
+DEFAULT_ADMIN = "admin"
 
-    The password from the environment is used only while the admin has none: once set (or changed in
-    the dashboard), the hash in the database wins. The first time, the admin also takes the ntfy topic
-    and email address of the environment, which used to be global.
-    """
-    admin = session.scalar(select(User).where(User.is_admin.is_(True)).order_by(User.id).limit(1))
+
+def first_admin(session: Session) -> User | None:
+    return session.scalar(select(User).where(User.is_admin.is_(True)).order_by(User.id).limit(1))
+
+
+def setup_pending(session: Session) -> User | None:
+    """The admin to set up, while no user has a password yet (a new install)."""
+    if session.scalar(select(User.id).where(User.password_hash != "").limit(1)) is not None:
+        return None
+    return first_admin(session)
+
+
+def setup_admin(session: Session, username: str, password: str) -> User:
+    """First start: give the admin its name and password, chosen on the login page."""
+    admin = setup_pending(session)
     if admin is None:
-        admin = User(username="owner", password_hash="", is_admin=True)
-        session.add(admin)
+        raise UserError("Boursy is already set up: sign in")
+    name = normalize_username(username)
+    check_new_password(password)
+    other = get_by_name(session, name)
+    if other is not None and other.id != admin.id:
+        raise UserError(f"User {name} already exists")
+    admin.username = name
+    set_password(admin, password)
+    session.commit()
+    log.info("Admin account %r set up", name)
+    return admin
+
+
+def bootstrap(session: Session) -> None:
+    """Make sure an admin exists. Until a user has a password, the login page sets that admin up."""
+    if first_admin(session) is None:
+        session.add(User(username=DEFAULT_ADMIN, password_hash="", is_admin=True))
         session.commit()
-        log.info("Created the first admin user 'owner'")
-    if admin.password_hash or not settings.app_password:
-        return
-    set_password(admin, settings.app_password)
-    cfg = load_app_settings(session, admin.id)
-    cfg.notify.ntfy_topic = cfg.notify.ntfy_topic or settings.ntfy_topic
-    cfg.notify.mail_to = cfg.notify.mail_to or settings.mail_to
-    save_app_settings(session, admin.id, cfg)
-    log.info("Password of admin %r set from BOURSY_APP_PASSWORD", admin.username)
+    if setup_pending(session) is not None:
+        log.warning("No account has a password yet: open Boursy to create the admin account")

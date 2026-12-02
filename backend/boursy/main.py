@@ -55,7 +55,7 @@ def create_app(settings: Settings | None = None, provider: MarketDataProvider | 
         init_db(settings.db_url)
         with new_session() as s:
             added = seed_universe(s)
-            bootstrap(s, settings)
+            bootstrap(s)
         if added:
             log.info("Seeded universe with %d stocks", added)
         app.state.scheduler = start_scheduler(settings, provider) if settings.scheduler_enabled else None

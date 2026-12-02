@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock, User } from "lucide-react";
-import { post } from "../api/client";
+import { api, post } from "../api/client";
 import type { Me } from "../api/types";
 import { Button, Input } from "../components/ui";
 
@@ -17,6 +17,9 @@ export default function Login() {
     }
   });
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  // New install: no account has a password yet, so this page creates the admin account.
+  const setup = useQuery({ queryKey: ["setup"], queryFn: () => api<{ needed: boolean }>("/auth/setup") }).data?.needed ?? false;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -24,8 +27,13 @@ export default function Login() {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    if (setup && password !== confirm) {
+      setError("The two passwords differ");
+      setBusy(false);
+      return;
+    }
     try {
-      const me = await post<Me>("/auth/login", { username, password });
+      const me = await post<Me>(setup ? "/auth/setup" : "/auth/login", { username, password });
       try {
         localStorage.setItem(LAST_USER, me.username);
       } catch {
@@ -55,6 +63,9 @@ export default function Login() {
             <p className="text-xs text-slate-500">PEA and CTO trading assistant</p>
           </div>
         </div>
+        {setup && (
+          <p className="text-sm text-slate-400">First start: choose the name and password of the admin account (8 characters at least).</p>
+        )}
         <label className="block">
           <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
             <User className="h-3.5 w-3.5" /> Username
@@ -65,11 +76,19 @@ export default function Login() {
           <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
             <Lock className="h-3.5 w-3.5" /> Password
           </span>
-          <Input type="password" autoFocus={!!username} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <Input type="password" autoFocus={!!username} autoComplete={setup ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
+        {setup && (
+          <label className="block">
+            <span className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
+              <Lock className="h-3.5 w-3.5" /> Confirm password
+            </span>
+            <Input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+          </label>
+        )}
         {error && <p className="text-sm text-rose-400">{error}</p>}
         <Button type="submit" variant="primary" className="w-full" loading={busy} disabled={!password || !username}>
-          Sign in
+          {setup ? "Create the admin account" : "Sign in"}
         </Button>
       </form>
     </div>

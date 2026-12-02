@@ -20,6 +20,8 @@ from boursy.users import (
     delete_user,
     get_by_name,
     set_password,
+    setup_admin,
+    setup_pending,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -61,22 +63,40 @@ def user_out(user: User) -> dict:
 
 
 class LoginIn(BaseModel):
-    username: str = Field("owner", max_length=64)
+    username: str = Field(max_length=64)
     password: str = Field(max_length=256)
 
 
 @router.post("/login")
 def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
     user = get_by_name(db, body.username)
-    if user is not None and not user.password_hash:
-        raise HTTPException(status_code=503, detail="No password set: configure BOURSY_APP_PASSWORD")
     if user is None or not check_password(body.password, user.password_hash):
         time.sleep(FAILED_LOGIN_DELAY_S)  # slow down guessing
         raise HTTPException(status_code=401, detail="Wrong username or password")
+    return start_session(request, user)
+
+
+def start_session(request: Request, user: User) -> dict:
     request.session.clear()
     request.session["user_id"] = user.id
     request.session["key"] = user.session_key
     return user_out(user)
+
+
+@router.get("/setup")
+def setup_status(db: Session = Depends(get_db)) -> dict:
+    """True on a new install: the login page then creates the admin account."""
+    return {"needed": setup_pending(db) is not None}
+
+
+@router.post("/setup")
+def setup(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    try:
+        user = setup_admin(db, body.username, body.password)
+    except UserError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return start_session(request, user)
 
 
 @router.post("/logout")

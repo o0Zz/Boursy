@@ -66,7 +66,6 @@ class FakeProvider:
 def settings(tmp_path: Path) -> Settings:
     return Settings(
         data_dir=tmp_path,
-        app_password=PASSWORD,
         session_secret="x" * 32,
         scheduler_enabled=False,
         static_dir=tmp_path / "no-static",
@@ -88,7 +87,8 @@ def client(settings: Settings, provider: FakeProvider):
 
 @pytest.fixture
 def auth_client(client: TestClient) -> TestClient:
-    assert client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200
+    setup = {"username": "owner", "password": PASSWORD}
+    assert client.post("/api/auth/setup", json=setup).status_code == 200  # also logs in
     return client
 
 

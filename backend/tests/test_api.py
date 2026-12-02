@@ -14,8 +14,11 @@ def test_api_requires_login(client):
     assert client.get("/api/auth/me").status_code == 401
 
 
-def test_wrong_password(client):
-    assert client.post("/api/auth/login", json={"password": "nope"}).status_code == 401
+def test_wrong_password(auth_client):
+    auth_client.post("/api/auth/logout")
+    assert (
+        auth_client.post("/api/auth/login", json={"username": "owner", "password": "nope"}).status_code == 401
+    )
 
 
 def test_login_logout(auth_client):
