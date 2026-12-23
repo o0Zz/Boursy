@@ -1,6 +1,6 @@
 import json
 import subprocess
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -56,6 +56,9 @@ def analyst(tmp_path, backend, **params):
     return Analyst(settings, AIParams(backend="api", **params), api_backend=backend)
 
 
+# The analyst keeps events around the real current date, whatever `today` the job passes.
+EVENT_DAY = date.today() + timedelta(days=30)
+
 SCREEN = {
     "score": 7.2,
     "bucket": "growth",
@@ -63,7 +66,7 @@ SCREEN = {
     "thesis": "Long-acting injectables platform.",
     "risks": ["dilution"],
     "events": [
-        {"date": "2026-12-03", "kind": "earnings", "title": "H1 results", "binary": True},
+        {"date": EVENT_DAY.isoformat(), "kind": "earnings", "title": "H1 results", "binary": True},
         {"date": "2019-01-01", "kind": "other", "title": "too old", "binary": False},
         {"date": "not a date", "kind": "other", "title": "bad", "binary": False},
     ],
@@ -80,7 +83,7 @@ def test_screening_review_is_stored_with_events(session, tmp_path):
     review = a.screen(session, stock, TODAY)
     assert review.ok and review.score == 7.2 and review.cost_usd == 0.05 and review.web_searches == 2
     events = session.scalars(select(StockEvent)).all()
-    assert [(e.date, e.kind, e.source) for e in events] == [(date(2026, 12, 3), "earnings", "ai")]
+    assert [(e.date, e.kind, e.source) for e in events] == [(EVENT_DAY, "earnings", "ai")]
     system, prompt, schema, model, effort = fake.prompts[0]
     assert "Medincell" in prompt and "change_pct" in prompt and schema == SCHEMAS["screening"]
     assert (model, effort) == ("claude-opus-5-5", "high")

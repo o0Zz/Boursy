@@ -1,7 +1,11 @@
 """Portfolios, positions, fills and valuation.
 
-Each user has three portfolios at most: "paper" simulates the PEA, "live" is the real PEA and "cto" the real
-compte-titres ordinaire. Both real ones are semi-automatic: the user places the orders and records fills.
+"paper" simulates the PEA from cash, "live" is the real PEA and "cto" the real compte-titres ordinaire.
+Both real ones are semi-automatic: the user places the orders and records fills.
+
+Each real portfolio can have a strategy twin ("live_sim", "cto_sim"): a simulated copy that starts
+with the same cash and positions, then follows every proposal. Its curve next to the real one shows
+whether the user's own decisions beat the strategy.
 
 Cash and P&L are in EUR. Prices, limits and stops are in the stock's own currency, converted with
 the EUR rate at the time of the fill.
@@ -26,8 +30,15 @@ from boursy.db.models import (
 from boursy.market import eur_per_unit, last_bar
 from boursy.timeutil import utcnow
 
-MODES = ("paper", "live", "cto")
-NAMES = {"paper": "Paper (simulation)", "live": "PEA (live)", "cto": "CTO (live)"}
+TWIN_OF = {"live_sim": "live", "cto_sim": "cto"}
+MODES = ("paper", "live", "cto", *TWIN_OF)
+NAMES = {
+    "paper": "Paper (simulation)",
+    "live": "PEA (live)",
+    "cto": "CTO (live)",
+    "live_sim": "PEA strategy twin",
+    "cto_sim": "CTO strategy twin",
+}
 
 
 class TradingError(ValueError):
@@ -36,7 +47,16 @@ class TradingError(ValueError):
 
 def is_pea(mode: str) -> bool:
     """The paper portfolio follows the PEA rules, since it simulates it."""
-    return mode != "cto"
+    return mode not in ("cto", "cto_sim")
+
+
+def is_simulated(mode: str) -> bool:
+    """Simulated portfolios fill their proposals by themselves at the next session's prices."""
+    return mode == "paper" or mode in TWIN_OF
+
+
+def twin_mode(mode: str) -> str | None:
+    return next((twin for twin, real in TWIN_OF.items() if real == mode), None)
 
 
 def may_hold(mode: str, stock: Stock) -> bool:
@@ -85,10 +105,14 @@ def apply_starting_capital(session: Session, pf: Portfolio, capital: float) -> b
     return True
 
 
-def ensure_portfolios(session: Session, user_id: int, cfg: AppSettings, today: date) -> list[Portfolio]:
+def ensure_portfolios(
+    session: Session, user_id: int, cfg: AppSettings, today: date, create_twins: bool = False
+) -> list[Portfolio]:
     """Create the enabled portfolios that do not exist yet; return the enabled ones.
 
     A portfolio that exists but has not been used yet takes the configured starting capital.
+    Only the trading loop creates the twins (`create_twins`): a real portfolio enabled a minute ago
+    does not hold the positions the user is about to record.
     """
     out = []
     for mode, enabled, capital in (
@@ -101,8 +125,56 @@ def ensure_portfolios(session: Session, user_id: int, cfg: AppSettings, today: d
             apply_starting_capital(session, pf, capital)
         if not enabled:
             continue
-        out.append(pf or create_portfolio(session, user_id, mode, capital, today))
+        pf = pf or create_portfolio(session, user_id, mode, capital, today)
+        out.append(pf)
+        if twin_mode(mode) and cfg.portfolios.twin_enabled:
+            twin = get_portfolio(session, user_id, twin_mode(mode))
+            if twin is None and create_twins:
+                twin = create_twin(session, pf, today)
+            if twin is not None:
+                out.append(twin)
     return out
+
+
+def create_twin(session: Session, real: Portfolio, today: date) -> Portfolio:
+    """Copy the real portfolio as it is today: same cash, positions, stops and net deposits."""
+    mode = twin_mode(real.mode)
+    twin = Portfolio(
+        user_id=real.user_id,
+        mode=mode,
+        name=NAMES[mode],
+        cash=real.cash,
+        peak_value=real.peak_value,
+        started_on=today,
+    )
+    session.add(twin)
+    session.flush()
+    session.add(
+        CashMovement(
+            portfolio_id=twin.id,
+            amount=invested_capital(session, real),
+            on=today,
+            note=f"Copied from {real.name}",
+        )
+    )
+    for pos in open_positions(session, real):
+        session.add(
+            Position(
+                portfolio_id=twin.id,
+                stock_id=pos.stock_id,
+                qty=pos.qty,
+                avg_price=pos.avg_price,
+                cost_eur=pos.cost_eur,
+                opened_on=pos.opened_on,
+                initial_stop=pos.initial_stop,
+                stop=pos.stop,
+                highest_close=pos.highest_close,
+                half_sold=pos.half_sold,
+            )
+        )
+    session.commit()
+    snapshot_equity(session, twin, today)
+    return twin
 
 
 def delete_portfolio(session: Session, pf: Portfolio) -> None:
@@ -118,6 +190,12 @@ def reset_portfolio(session: Session, pf: Portfolio, capital: float, today: date
     """Delete everything in the portfolio and start again."""
     user_id, mode = pf.user_id, pf.mode
     delete_portfolio(session, pf)
+    if mode in TWIN_OF:
+        return create_twin(session, get_portfolio(session, user_id, TWIN_OF[mode]), today)
+    # A twin of the old portfolio would compare against positions that no longer exist.
+    twin = get_portfolio(session, user_id, twin_mode(mode) or "")
+    if twin is not None:
+        delete_portfolio(session, twin)
     return create_portfolio(session, user_id, mode, capital, today)
 
 
@@ -290,9 +368,13 @@ def record_cash(session: Session, pf: Portfolio, amount: float, day: date, note:
         raise TradingError("Amount must not be zero")
     if pf.cash + amount < 0:
         raise TradingError("Not enough cash for this withdrawal")
-    pf.cash += amount
-    pf.peak_value += max(amount, 0)
-    session.add(CashMovement(portfolio_id=pf.id, amount=amount, on=day, note=note))
+    # The twin gets the same deposits and withdrawals, so both curves stay comparable. Its cash may
+    # go below zero when it holds more shares than the real portfolio: it then stops buying.
+    twin = get_portfolio(session, pf.user_id, twin_mode(pf.mode) or "")
+    for target in (pf, twin) if twin is not None else (pf,):
+        target.cash += amount
+        target.peak_value += max(amount, 0)
+        session.add(CashMovement(portfolio_id=target.id, amount=amount, on=day, note=note))
     session.commit()
 
 

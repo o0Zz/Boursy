@@ -19,14 +19,17 @@ from boursy.market import next_binary_event, trading_days_between, upcoming_even
 from boursy.strategy.rules import initial_stop
 from boursy.timeutil import market_today, to_iso_utc
 from boursy.trading.portfolio import (
+    TWIN_OF,
     TradingError,
     apply_buy,
     apply_sell,
     ensure_portfolios,
     get_portfolio,
     invested_capital,
+    is_simulated,
     record_cash,
     reset_portfolio,
+    twin_mode,
     valuation,
 )
 
@@ -42,6 +45,13 @@ def portfolio_or_404(db: Session, user: User, mode: str) -> Portfolio:
     if pf is None:
         raise HTTPException(404, f"No {mode} portfolio. Enable it in Settings.")
     return pf
+
+
+def real_portfolio_or_422(db: Session, user: User, mode: str) -> Portfolio:
+    """The twin only changes through its own simulated fills and the real portfolio's cash movements."""
+    if mode in TWIN_OF:
+        raise HTTPException(422, "The strategy twin follows the proposals by itself: it cannot be edited")
+    return portfolio_or_404(db, user, mode)
 
 
 def position_out(db: Session, line: dict, today: date) -> dict:
@@ -107,6 +117,8 @@ def overview(db: Session, pf: Portfolio, today: date, risk_dd: float) -> dict:
     return {
         "mode": pf.mode,
         "name": pf.name,
+        "simulated": is_simulated(pf.mode),
+        "twin_of": TWIN_OF.get(pf.mode),
         "started_on": pf.started_on.isoformat(),
         "value": round(val.value, 2),
         "cash": round(val.cash, 2),
@@ -165,6 +177,58 @@ def equity(mode: str, db: Session = Depends(get_db), user: User = Depends(curren
         }
         for r in rows
     ]
+
+
+@router.get("/{mode}/comparison")
+def comparison(mode: str, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict | None:
+    """The real portfolio against its strategy twin since the day the twin was copied from it.
+
+    `mode` is either of the two. Gains leave out deposits and withdrawals, which both receive.
+    """
+    real = portfolio_or_404(db, user, TWIN_OF.get(mode, mode))
+    twin = get_portfolio(db, user.id, twin_mode(real.mode) or "")
+    if twin is None:
+        return None
+
+    def curve(pf: Portfolio) -> dict[date, EquitySnapshot]:
+        rows = db.scalars(
+            select(EquitySnapshot).where(
+                EquitySnapshot.portfolio_id == pf.id, EquitySnapshot.date >= twin.started_on
+            )
+        )
+        return {r.date: r for r in rows}
+
+    mine, theirs = curve(real), curve(twin)
+    start = theirs.get(twin.started_on)
+    if start is None:
+        return None
+    base = start.value - start.invested
+
+    def side(pf: Portfolio) -> dict:
+        val = valuation(db, pf)
+        gain = val.value - invested_capital(db, pf) - base
+        return {
+            "mode": pf.mode,
+            "value": round(val.value, 2),
+            "gain": round(gain, 2),
+            "gain_pct": round(gain / start.value * 100, 2) if start.value else 0.0,
+        }
+
+    return {
+        "since": twin.started_on.isoformat(),
+        "start_value": round(start.value, 2),
+        "mine": side(real),
+        "strategy": side(twin),
+        "series": [
+            {
+                "time": d.isoformat(),
+                "mine": round(mine[d].value - mine[d].invested - base, 2),
+                "strategy": round(theirs[d].value - theirs[d].invested - base, 2),
+            }
+            for d in sorted(theirs)
+            if d in mine
+        ],
+    }
 
 
 def trade_out(db: Session, t: Trade) -> dict:
@@ -251,7 +315,7 @@ def add_cash(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
-    pf = portfolio_or_404(db, user, mode)
+    pf = real_portfolio_or_422(db, user, mode)
     try:
         record_cash(db, pf, body.amount, body.date or today_for(request), body.note)
     except TradingError as exc:
@@ -279,7 +343,7 @@ def manual_trade(
     user: User = Depends(current_user),
 ) -> dict:
     """Record a trade the bot did not propose, so the portfolio matches the broker."""
-    pf = portfolio_or_404(db, user, mode)
+    pf = real_portfolio_or_422(db, user, mode)
     cfg = load_app_settings(db, user.id)
     stock = db.scalar(select(Stock).where(Stock.symbol == body.symbol.upper()))
     if stock is None:
@@ -358,6 +422,9 @@ def reset(
     if body.confirm != mode:
         raise HTTPException(422, f'Type "{mode}" to confirm')
     pf = portfolio_or_404(db, user, mode)
+    if pf.mode in TWIN_OF:  # copied again from the real portfolio as it is today
+        pf = reset_portfolio(db, pf, 0, today_for(request))
+        return {"mode": pf.mode, "cash": pf.cash}
     cfg = load_app_settings(db, user.id)
     capital = body.capital or getattr(cfg.portfolios, f"{pf.mode}_capital")
     # Keep the settings in line, or the next ensure_portfolios would put the old capital back.

@@ -26,13 +26,23 @@ from boursy.appconfig import AppSettings, effective_settings, load_app_settings,
 from boursy.config import Settings
 from boursy.data.provider import MarketDataProvider
 from boursy.data.service import last_bar_date, refresh_stocks
-from boursy.db.models import AIReview, EquitySnapshot, JobRun, Portfolio, Position, Proposal, Stock, User
+from boursy.db.models import (
+    AIReview,
+    EquitySnapshot,
+    JobRun,
+    Notification,
+    Portfolio,
+    Position,
+    Proposal,
+    Stock,
+    User,
+)
 from boursy.db.session import new_session, session_scope
 from boursy.market import US_MICS, is_trading_day, refresh_fx
 from boursy.notifier import Notifier
 from boursy.timeutil import market_today, utcnow
 from boursy.trading.engine import RULE_LABELS, run_day
-from boursy.trading.portfolio import ensure_portfolios, open_positions, valuation
+from boursy.trading.portfolio import TWIN_OF, ensure_portfolios, is_simulated, open_positions, valuation
 
 log = logging.getLogger(__name__)
 
@@ -173,7 +183,39 @@ def proposal_text(session: Session, prop: Proposal, mode: str) -> tuple[str, str
 
 
 MODE_TAGS = {"paper": "[Paper] ", "cto": "[CTO] "}
-PEA_MODES = ("paper", "live")
+PEA_MODES = ("paper", "live", "live_sim")
+CTO_MODES = ("cto", "cto_sim")
+
+
+def proposal_key(prop: Proposal) -> str:
+    return f"proposal:{prop.id}"
+
+
+def sell_already_notified(s: Session, u: "UserContext", prop: Proposal) -> bool:
+    """True when a sell for the same position and rule was notified in the last
+    `sell_reminder_days`: a sell the user does not act on comes back after each expiry."""
+    days = u.cfg.notify.sell_reminder_days
+    if prop.side != "sell" or prop.position_id is None or days <= 0:
+        return False
+    earlier = s.scalars(
+        select(Proposal.id).where(
+            Proposal.position_id == prop.position_id, Proposal.rule == prop.rule, Proposal.id != prop.id
+        )
+    ).all()
+    if not earlier:
+        return False
+    return (
+        s.scalar(
+            select(Notification.id)
+            .where(
+                Notification.user_id == u.user.id,
+                Notification.dedupe_key.in_([f"proposal:{i}" for i in earlier]),
+                Notification.created_at >= utcnow() - timedelta(days=days),
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def run_trading(settings: Settings, today: date, modes: tuple[str, ...] = PEA_MODES) -> str:
@@ -184,7 +226,7 @@ def run_trading(settings: Settings, today: date, modes: tuple[str, ...] = PEA_MO
             ctx = Context(settings, s)
             messages = []
             for u in ctx.users():
-                for pf in ensure_portfolios(s, u.user.id, u.cfg, today):
+                for pf in ensure_portfolios(s, u.user.id, u.cfg, today, create_twins=True):
                     if pf.mode in modes:
                         messages.append(f"{u.user.username} {trade_portfolio(s, ctx, u, pf, today)}")
             return " | ".join(messages) or "No portfolio enabled"
@@ -194,6 +236,8 @@ def run_trading(settings: Settings, today: date, modes: tuple[str, ...] = PEA_MO
 
 def trade_portfolio(s: Session, ctx: Context, u: UserContext, pf: Portfolio, today: date) -> str:
     report = run_day(s, pf, u.cfg, today, ctx.analyst)
+    if pf.mode in TWIN_OF:  # silent: the twin only exists to be compared
+        return report.message()
     if report.kill_switch_triggered:
         u.notifier.send(
             s,
@@ -206,9 +250,11 @@ def trade_portfolio(s: Session, ctx: Context, u: UserContext, pf: Portfolio, tod
         )
     if pf.mode != "paper" or u.cfg.notify.paper_proposals:
         for prop in report.proposals:
+            if sell_already_notified(s, u, prop):
+                continue
             title, body = proposal_text(s, prop, pf.mode)
             u.notifier.send(
-                s, "proposal", title, body, f"/proposals?id={prop.id}", dedupe_key=f"proposal:{prop.id}"
+                s, "proposal", title, body, f"/proposals?id={prop.id}", dedupe_key=proposal_key(prop)
             )
     return report.message()
 
@@ -227,7 +273,7 @@ def post_close_us(settings: Settings, provider: MarketDataProvider) -> str:
     if not is_trading_day(today, "XNYS"):
         return f"{today} is not a NYSE trading day, skipped"
     data = refresh_data(settings, provider, us=True)
-    return f"{data} || {run_trading(settings, today, ('cto',))}"
+    return f"{data} || {run_trading(settings, today, CTO_MODES)}"
 
 
 # ---------------------------------------------------------------- midday
@@ -243,6 +289,8 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
         ctx = Context(settings, s)
         seen: set[tuple[int, int]] = set()  # (user, stock): one large-move alert per stock and user
         for pf in s.scalars(select(Portfolio)):
+            if pf.mode in TWIN_OF:
+                continue
             u = ctx.user(pf.user_id)
             for pos in open_positions(s, pf):
                 stock = s.get(Stock, pos.stock_id)
@@ -267,7 +315,8 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                         f"{stock.name} trades at {last:.2f} {stock.currency}, at or below the stop {pos.stop:.2f}. "
                         "Check that your broker stop order executed, then record the fill.",
                         "/positions",
-                        dedupe_key=f"stop:{pos.id}:{today}",
+                        # Once per stop level, not every day the price stays below it.
+                        dedupe_key=f"stop:{pos.id}:{pos.stop:g}",
                     )
                 threshold = (
                     u.cfg.notify.large_move_growth
@@ -285,7 +334,7 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                         f"/stocks/{stock.symbol}",
                         dedupe_key=f"move:{stock.id}:{today}",
                     )
-            if pf.mode != "paper":
+            if not is_simulated(pf.mode):
                 for prop in s.scalars(
                     select(Proposal).where(
                         Proposal.portfolio_id == pf.id,
@@ -293,6 +342,13 @@ def midday(settings: Settings, provider: MarketDataProvider) -> str:
                         Proposal.valid_until == today,
                     )
                 ):
+                    # No reminder for a proposal that was itself not notified (a repeated sell).
+                    if not s.scalar(
+                        select(Notification.id).where(
+                            Notification.user_id == pf.user_id, Notification.dedupe_key == proposal_key(prop)
+                        )
+                    ):
+                        continue
                     stock = s.get(Stock, prop.stock_id)
                     alerts += 1
                     u.notifier.send(
@@ -391,7 +447,7 @@ def weekly_summary(s: Session, ctx: Context, u: UserContext, today: date) -> boo
             lines.append(
                 f"  {stock.symbol}: {pos.qty} @ {pos.avg_price:.2f}, now {line['price']:.2f}, P&L {pnl:+.2f} EUR"
             )
-        if pf.mode != "paper":
+        if not is_simulated(pf.mode):
             account = "PEA" if pf.mode == "live" else "CTO"
             u.notifier.send(
                 s,

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDownRight, ArrowUpRight, Bot, Inbox, ShieldAlert, TrendingUp, Wallet } from "lucide-react";
 import { api } from "../api/client";
-import type { AIStatus, EquityPoint, Proposal, Stock, SystemStatus } from "../api/types";
+import type { AIStatus, Comparison, EquityPoint, Proposal, Stock, SystemStatus } from "../api/types";
 import EquityChart from "../components/EquityChart";
 import ProposalCard from "../components/ProposalCard";
 import { Badge, Card, Callout, cx, Empty, ErrorBox, Loading, Meter, Stat, TrendBadge } from "../components/ui";
@@ -17,6 +17,11 @@ export default function Overview() {
     queryKey: ["proposals", mode, "pending"],
     queryFn: () => api<Proposal[]>(`/proposals?mode=${mode}&status=pending`),
     enabled: !!current,
+  });
+  const versus = useQuery({
+    queryKey: ["comparison", mode],
+    queryFn: () => api<Comparison | null>(`/portfolios/${mode}/comparison`),
+    enabled: !!current && mode !== "paper",
   });
   const stocks = useQuery({ queryKey: ["stocks"], queryFn: () => api<Stock[]>("/stocks") });
   const status = useQuery({ queryKey: ["status"], queryFn: () => api<SystemStatus>("/system/status") });
@@ -59,7 +64,7 @@ export default function Overview() {
           <div>
             <div className="flex items-center gap-2 text-sm text-slate-400">
               {p.name}
-              <Badge tone={p.mode !== "paper" ? "emerald" : "amber"}>{p.mode !== "paper" ? "real money" : "simulation"}</Badge>
+              <Badge tone={!p.simulated ? "emerald" : "amber"}>{!p.simulated ? "real money" : "simulation"}</Badge>
             </div>
             <div className="num mt-2 text-4xl font-semibold tracking-tight text-white sm:text-5xl">{fmtEur(p.value)}</div>
             <div className="mt-3 flex flex-wrap gap-2">
@@ -94,6 +99,8 @@ export default function Overview() {
           </div>
         </div>
       </section>
+
+      {versus.data && <Versus c={versus.data} />}
 
       <div className="grid gap-5 lg:grid-cols-3">
         {/* Proposals */}
@@ -204,6 +211,52 @@ export default function Overview() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The user's real portfolio against its strategy twin, since the day the twin was copied. */
+function Versus({ c }: { c: Comparison }) {
+  const diff = c.mine.gain - c.strategy.gain;
+  const side = (label: string, s: Comparison["mine"], color: string) => (
+    <div>
+      <div className="flex items-center gap-1.5 text-xs text-slate-400">
+        <span className="inline-block h-0.5 w-4 rounded" style={{ background: color }} />
+        {label}
+      </div>
+      <div className={cx("num mt-1 text-2xl font-semibold", changeClass(s.gain))}>{fmtEur(s.gain, 2, true)}</div>
+      <div className="num text-xs text-slate-500">{fmtPct(s.gain_pct)} · {fmtEur(s.value)}</div>
+    </div>
+  );
+  return (
+    <Card title="You vs the strategy">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+        <div>
+          <div className="grid grid-cols-2 gap-4">
+            {side("Your decisions", c.mine, "#34d399")}
+            {side("Every proposal followed", c.strategy, "#fbbf24")}
+          </div>
+          <p className="mt-4 text-sm text-slate-300">
+            {Math.abs(diff) < 0.005 ? "Level so far." : diff > 0 ? `You are ahead by ${fmtEur(diff)}.` : `The strategy is ahead by ${fmtEur(-diff)}.`}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Both started on {c.since} with the same cash and positions ({fmtEur(c.start_value)}). The twin is a simulation: it fills at the next session's prices and gets your deposits and withdrawals.
+          </p>
+        </div>
+        <div className="min-w-0">
+          {c.series.length > 1 ? (
+            <EquityChart
+              series={[
+                { label: "Your decisions", color: "#34d399", data: c.series.map((x) => ({ time: x.time, value: x.mine })) },
+                { label: "Every proposal followed", color: "#fbbf24", data: c.series.map((x) => ({ time: x.time, value: x.strategy })) },
+              ]}
+              height={200}
+            />
+          ) : (
+            <Empty icon={<TrendingUp className="h-6 w-6" />} title="The two curves start after the next close" />
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }
 

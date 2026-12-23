@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { History, Inbox } from "lucide-react";
 import { api } from "../api/client";
-import type { Proposal } from "../api/types";
+import { isSimulated, type Proposal } from "../api/types";
 import ProposalCard from "../components/ProposalCard";
 import { Card, Empty, ErrorBox, Loading, PageHeader, Tabs } from "../components/ui";
 import { useMode } from "../lib/mode";
@@ -32,7 +32,7 @@ export default function Proposals() {
     <div>
       <PageHeader
         title="Proposals"
-        subtitle={mode === "paper" ? "Paper proposals fill automatically at the next session." : `Place the order in your ${mode === "cto" ? "CTO" : "PEA"}, then record the fill here.`}
+        subtitle={isSimulated(mode) ? "Simulated proposals fill automatically at the next session." : `Place the order in your ${mode === "cto" ? "CTO" : "PEA"}, then record the fill here.`}
         action={
           <Tabs
             value={tab}

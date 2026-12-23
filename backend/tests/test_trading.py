@@ -16,6 +16,7 @@ OWNER = 1  # the first user, created by the migrations
 D0 = date(2026, 11, 10)  # Tuesday: buy setup on the close
 D1 = date(2026, 11, 11)
 D2 = date(2026, 11, 12)
+D3 = date(2026, 11, 13)
 
 
 @pytest.fixture
@@ -287,8 +288,9 @@ def test_cto_takes_what_the_pea_cannot_hold(session):
     assert (orcl.exchange, orcl.currency, orcl.pea_eligible) == ("XNYS", "USD", False)
     for stock in (san, orcl):
         store_bars(session, stock, uptrend_with_pullback(D0))
-    pfs = {pf.mode: pf for pf in ensure_portfolios(session, OWNER, cfg, D0)}
-    assert set(pfs) == {"paper", "live", "cto"}
+    assert len(ensure_portfolios(session, OWNER, cfg, D0)) == 3  # twins come with the trading loop
+    pfs = {pf.mode: pf for pf in ensure_portfolios(session, OWNER, cfg, D0, create_twins=True)}
+    assert set(pfs) == {"paper", "live", "cto", "live_sim", "cto_sim"}
 
     live = run_day(session, pfs["live"], cfg, D0)
     cto = run_day(session, pfs["cto"], cfg, D0)
@@ -312,3 +314,70 @@ def test_post_close_runs_pea_then_us_job_runs_cto(auth_client, settings):
     s.close()
     assert "cto" not in run_trading(settings, D0, PEA_MODES)
     assert run_trading(settings, D0, ("cto",)).startswith("owner cto:")
+
+
+def test_twin_follows_the_proposals_the_user_ignores(auth_client, settings):
+    """The user keeps a falling stock; the twin sells it. Repeated sells are notified once."""
+    from boursy.db.models import Notification, Stock
+    from boursy.scheduler.jobs import midday
+
+    s = new_session()
+    stock = s.scalar(select(Stock).where(Stock.symbol == "SAN.PA"))
+    store_bars(s, stock, uptrend_with_pullback(D0))
+    close = valuation_price(s, stock)
+    cfg = auth_client.get("/api/settings").json()["settings"]
+    cfg["portfolios"].update({"paper_enabled": False, "live_enabled": True, "live_capital": 10_000})
+    cfg["risk"]["max_buys_per_day"] = 0
+    assert auth_client.put("/api/settings", json=cfg).status_code == 200
+    r = auth_client.post(
+        "/api/portfolios/live/trades",
+        json={"symbol": "SAN.PA", "side": "buy", "qty": 10, "price": close, "date": D0.isoformat()},
+    )
+    assert r.status_code == 201, r.text
+
+    # The twin is copied on the first run: same cash, same position, nothing to compare yet.
+    run_trading(settings, D0)
+    pfs = {p["mode"]: p for p in auth_client.get("/api/portfolios").json()}
+    assert pfs["live_sim"]["twin_of"] == "live" and pfs["live_sim"]["simulated"]
+    assert pfs["live_sim"]["value"] == pfs["live"]["value"]
+    assert pfs["live_sim"]["positions"][0]["qty"] == 10
+    assert auth_client.post("/api/portfolios/live_sim/cash", json={"amount": 5}).status_code == 422
+
+    # The stock falls through its stop and stays there: one sell proposal per session for both.
+    low = close * 0.8
+    for day in (D1, D2, D3):
+        s.rollback()  # drop the read snapshot before writing
+        add_bar(s, stock, day, low, low, low, low)
+        run_trading(settings, day)
+        low *= 0.95
+    sells = auth_client.get("/api/proposals?mode=live").json()
+    assert [p["status"] for p in sells if p["side"] == "sell"].count("expired") >= 1
+    s.rollback()
+    notes = s.scalars(select(Notification).where(Notification.kind == "proposal")).all()
+    assert len(notes) == 1  # the same sell, proposed again after each expiry, is notified once
+
+    # The twin sold at the open after the first proposal; the user still holds.
+    twin = auth_client.get("/api/portfolios/live_sim").json()
+    assert twin["positions"] == []
+    assert len(auth_client.get("/api/portfolios/live").json()["positions"]) == 1
+    cmp = auth_client.get("/api/portfolios/live/comparison").json()
+    assert cmp["since"] == D0.isoformat()
+    assert cmp["strategy"]["gain"] > cmp["mine"]["gain"]
+    assert [pt["time"] for pt in cmp["series"]] == [d.isoformat() for d in (D0, D1, D2, D3)]
+    assert cmp["series"][0]["strategy"] == 0
+    assert auth_client.get("/api/portfolios/live_sim/comparison").json() == cmp
+
+    # A deposit goes to both; restarting the twin copies the real portfolio again.
+    assert auth_client.post("/api/portfolios/live/cash", json={"amount": 500}).status_code == 201
+    assert auth_client.get("/api/portfolios/live_sim").json()["invested"] == 10_500
+    r = auth_client.post("/api/portfolios/live_sim/reset", json={"confirm": "live_sim"})
+    assert r.status_code == 200, r.text
+    assert len(auth_client.get("/api/portfolios/live_sim").json()["positions"]) == 1
+    assert midday(settings, None) == "0 alerts"  # no quote provider, and never an alert for the twin
+    s.close()
+
+
+def valuation_price(s, stock) -> float:
+    from boursy.market import last_bar
+
+    return last_bar(s, stock.id).close

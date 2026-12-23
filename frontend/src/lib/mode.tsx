@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { Mode, PortfolioOverview } from "../api/types";
+import { MODES, type Mode, type PortfolioOverview } from "../api/types";
 
 interface ModeContext {
   mode: Mode;
@@ -17,7 +17,7 @@ const KEY = "boursy.mode";
 function stored(): Mode | null {
   try {
     const v = localStorage.getItem(KEY);
-    return v === "paper" || v === "live" || v === "cto" ? v : null;
+    return MODES.includes(v as Mode) ? (v as Mode) : null;
   } catch {
     return null;
   }

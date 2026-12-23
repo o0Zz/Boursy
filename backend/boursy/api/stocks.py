@@ -16,6 +16,7 @@ from boursy.db.models import AIReview, Portfolio, Position, Proposal, Stock, Sto
 from boursy.db.session import get_db
 from boursy.indicators.core import INDICATOR_COLUMNS, compute_all, snapshot, trend_label
 from boursy.timeutil import to_iso_utc, utcnow
+from boursy.trading.portfolio import TWIN_OF
 from boursy.universe import boursorama
 from boursy.universe.seed import make_stock
 
@@ -67,7 +68,12 @@ def research(session: Session, stock: Stock, user_id: int) -> dict:
     held = session.scalars(
         select(Portfolio.mode)
         .join(Position, Position.portfolio_id == Portfolio.id)
-        .where(Position.stock_id == stock.id, Position.status == "open", Portfolio.user_id == user_id)
+        .where(
+            Position.stock_id == stock.id,
+            Position.status == "open",
+            Portfolio.user_id == user_id,
+            Portfolio.mode.not_in(TWIN_OF),  # the twin's holdings are not the user's
+        )
     ).all()
     return {
         "ai": (
@@ -218,7 +224,7 @@ def stock_trades(
     rows = db.execute(
         select(Trade, Portfolio.mode)
         .join(Portfolio, Portfolio.id == Trade.portfolio_id)
-        .where(Trade.stock_id == stock.id, Portfolio.user_id == user.id)
+        .where(Trade.stock_id == stock.id, Portfolio.user_id == user.id, Portfolio.mode.not_in(TWIN_OF))
         .order_by(Trade.executed_on)
     ).all()
     return [

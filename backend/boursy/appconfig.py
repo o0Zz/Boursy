@@ -148,6 +148,9 @@ class NotifyParams(BaseModel):
     ntfy_topic: str = Field("", max_length=128, description="Your ntfy topic (keep it hard to guess)")
     mail_to: str = Field("", max_length=256, description="Address that receives your emails")
     paper_proposals: bool = Field(True, description="Also notify proposals of the paper portfolio")
+    sell_reminder_days: int = Field(
+        7, ge=0, le=90, description="Days before a sell you did not act on is notified again (0: each time)"
+    )
     large_move_core: float = Field(0.05, gt=0, le=1)
     large_move_growth: float = Field(0.08, gt=0, le=1)
 
@@ -159,6 +162,9 @@ class PortfolioParams(BaseModel):
     live_capital: float = Field(200, gt=0)
     cto_enabled: bool = False
     cto_capital: float = Field(1000, gt=0)
+    twin_enabled: bool = Field(
+        True, description="Simulated copy of each real portfolio that follows every proposal"
+    )
 
 
 ChartRange = Literal["1d", "2d", "3d", "1w", "2w", "1m", "2m", "6m", "1y", "2y"]
@@ -189,7 +195,7 @@ class AppSettings(BaseModel):
 
     def fees_for(self, mode: str) -> FeeModel:
         """The CTO has its own fee grid; the paper portfolio simulates the PEA."""
-        return self.cto_fees if mode == "cto" else self.fees
+        return self.cto_fees if mode in ("cto", "cto_sim") else self.fees
 
 
 def _user_row(session: Session, user_id: int) -> AppConfigRow | None:

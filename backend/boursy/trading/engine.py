@@ -1,7 +1,7 @@
-"""Daily trading loop for the paper, PEA and CTO portfolios (spec sections 6 to 9).
+"""Daily trading loop for the paper, PEA and CTO portfolios and their twins (spec sections 6 to 9).
 
 Post-close, for each enabled portfolio:
-1. paper only: fill yesterday's proposals and the resting stop orders at today's prices;
+1. simulated ones only: fill yesterday's proposals and the resting stop orders at today's prices;
 2. expire proposals past their validity;
 3. update trailing stops and propose sells for open positions;
 4. check the kill switch;
@@ -45,6 +45,7 @@ from boursy.trading.portfolio import (
     apply_buy,
     apply_sell,
     is_pea,
+    is_simulated,
     open_positions,
     snapshot_equity,
     valuation,
@@ -164,13 +165,10 @@ def process_paper_fills(
 def expire_proposals(session: Session, pf: Portfolio, today: date) -> int:
     """Paper proposals get one session to fill; live ones stay open until their validity date passes."""
     q = select(Proposal).where(Proposal.portfolio_id == pf.id, Proposal.status == "pending")
-    q = (
-        q.where(Proposal.valid_until <= today)
-        if pf.mode == "paper"
-        else q.where(Proposal.valid_until < today)
-    )
-    if pf.mode == "paper":
-        q = q.where(Proposal.created_on < today)
+    if is_simulated(pf.mode):
+        q = q.where(Proposal.valid_until <= today, Proposal.created_on < today)
+    else:
+        q = q.where(Proposal.valid_until < today)
     count = 0
     for prop in session.scalars(q):
         prop.status, prop.decided_at = "expired", utcnow()
@@ -241,7 +239,7 @@ def propose_sells(session: Session, pf: Portfolio, cfg: AppSettings, today: date
         limit = round(close * (1 - sp.sell_limit_offset), 4)
         reasons = [exit_.reason] + [e.reason for e in ev.exits if e is not exit_]
         note = None
-        if exit_.rule == "stop_loss" and pf.mode != "paper":
+        if exit_.rule == "stop_loss" and not is_simulated(pf.mode):
             note = "If your broker stop order already executed, record that fill instead of this order."
         prop = Proposal(
             portfolio_id=pf.id,
@@ -375,7 +373,7 @@ def propose_buys(
             expected_fees=sizing.fees,
             risk_eur=sizing.risk_eur,
             note="After the buy, place a stop order at the broker at the stop price."
-            if pf.mode != "paper"
+            if not is_simulated(pf.mode)
             else None,
         )
         session.add(prop)
@@ -404,7 +402,8 @@ def check_kill_switch(session: Session, pf: Portfolio, cfg: AppSettings, report:
 
 def run_day(session: Session, pf: Portfolio, cfg: AppSettings, today: date, analyst=None) -> DayReport:
     report = DayReport(mode=pf.mode)
-    if pf.mode == "paper":
+    # A twin copied today already holds today's closing prices: its orders start tomorrow.
+    if is_simulated(pf.mode) and pf.started_on < today:
         process_paper_fills(session, pf, cfg, today, report)
     report.expired = expire_proposals(session, pf, today)
     propose_sells(session, pf, cfg, today, report)

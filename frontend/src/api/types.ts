@@ -1,6 +1,10 @@
 export type Bucket = "core" | "growth";
 export type Trend = "up" | "down" | "mixed" | "n/a";
-export type Mode = "paper" | "live" | "cto";
+export type Mode = "paper" | "live" | "cto" | "live_sim" | "cto_sim";
+export const MODES: Mode[] = ["paper", "live", "cto", "live_sim", "cto_sim"];
+/** Simulated portfolios (paper and the strategy twins) fill their proposals by themselves. */
+export const isSimulated = (m: Mode) => m === "paper" || m.endsWith("_sim");
+export const isTwin = (m: Mode) => m.endsWith("_sim");
 
 export interface Snapshot {
   date: string;
@@ -134,9 +138,26 @@ export interface PositionView {
   binary_event_days: number | null;
 }
 
+export interface Comparison {
+  since: string;
+  start_value: number;
+  mine: ComparisonSide;
+  strategy: ComparisonSide;
+  series: { time: string; mine: number; strategy: number }[];
+}
+
+export interface ComparisonSide {
+  mode: Mode;
+  value: number;
+  gain: number;
+  gain_pct: number;
+}
+
 export interface PortfolioOverview {
   mode: Mode;
   name: string;
+  simulated: boolean;
+  twin_of: Mode | null;
   started_on: string;
   value: number;
   cash: number;
@@ -316,6 +337,7 @@ export interface AppSettings {
     push: boolean;
     email: boolean;
     paper_proposals: boolean;
+    sell_reminder_days: number;
     ntfy_topic: string;
     mail_to: string;
     large_move_core: number;
@@ -324,6 +346,7 @@ export interface AppSettings {
   portfolios: {
     paper_enabled: boolean;
     paper_capital: number;
+    twin_enabled: boolean;
     live_enabled: boolean;
     live_capital: number;
     cto_enabled: boolean;

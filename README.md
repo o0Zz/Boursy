@@ -13,6 +13,8 @@ Current state: **M1 to M6** implemented.
 - **Backtest:** day-by-day replay with the live fill, fee and risk rules; equity curve against an
   equal-weight buy-and-hold benchmark.
 - **Paper portfolio:** proposals fill automatically at the next session; resting stop orders.
+- **Strategy twin:** a simulated copy of each live portfolio that starts with the same cash and positions, then follows every proposal. Overview shows your result next to it.
+- **Quiet reminders:** a sell you do not act on is notified once, then again after 7 days (Settings); a stop alert comes once per stop level.
 - **Live PEA portfolio (semi-automatic):** proposals, push and email, fill confirmation (partial
   fills), rejection, manual trades, cash movements, stop edits, journal with CSV export.
 - **Live CTO portfolio (semi-automatic):** same workflow for a compte-titres ordinaire. It buys

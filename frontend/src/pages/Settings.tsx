@@ -123,6 +123,14 @@ export default function Settings() {
             </Field>
           </div>
         </div>
+        <div className="mt-4">
+          <Toggle
+            label="Strategy twin of each live portfolio"
+            hint="A simulated copy that starts with your cash and positions at the next close, then follows every proposal. Overview shows your result next to it. Restart a twin below to copy your portfolio again."
+            checked={draft.portfolios.twin_enabled}
+            onChange={(v) => setSection("portfolios", { ...draft.portfolios, twin_enabled: v })}
+          />
+        </div>
         <DangerZone />
       </Section>
 
@@ -159,6 +167,9 @@ export default function Settings() {
               <Input type="email" value={draft.notify.mail_to} onChange={(e) => setSection("notify", { ...draft.notify, mail_to: e.target.value.trim() })} />
             </Field>
             <Toggle label="Notify paper proposals too" checked={draft.notify.paper_proposals} onChange={(v) => setSection("notify", { ...draft.notify, paper_proposals: v })} />
+            <Field label="Sell reminder (days)" hint="A sell you do not act on is proposed again after each expiry. It is notified again only after this many days (0: each time).">
+              <Input type="number" min={0} max={90} value={draft.notify.sell_reminder_days} onChange={(e) => setSection("notify", { ...draft.notify, sell_reminder_days: Number(e.target.value) })} />
+            </Field>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Large move alert, core">
@@ -380,7 +391,7 @@ function DangerZone() {
       ))}
       <Modal open={reset != null} onClose={() => setReset(null)} title={`Restart the ${reset} portfolio?`}>
         <div className="space-y-4">
-          <Callout tone="rose">This deletes every position, trade, proposal and equity point of the {reset} portfolio and starts again with its starting capital. It cannot be undone.</Callout>
+          <Callout tone="rose">This deletes every position, trade, proposal and equity point of the {reset} portfolio and starts again {reset?.endsWith("_sim") ? "as a copy of your live portfolio as it is today" : "with its starting capital"}. It cannot be undone.</Callout>
           <Field label={`Type "${reset}" to confirm`}>
             <Input value={confirm} onChange={(e) => setConfirm(e.target.value)} />
           </Field>

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Briefcase, Pencil, Plus, ShieldCheck, Wallet } from "lucide-react";
 import { api, patch, post } from "../api/client";
-import type { CashMovement, PositionView, Stock } from "../api/types";
+import { isSimulated, isTwin, type CashMovement, type PositionView, type Stock } from "../api/types";
 import { useInvalidateTrading } from "../components/ProposalCard";
 import {
   Badge,
@@ -33,7 +33,7 @@ export default function Positions() {
 
   if (loading) return <Loading />;
   if (!current) return <ErrorBox error="No portfolio enabled" />;
-  const live = mode !== "paper";
+  const live = !isSimulated(mode);
 
   return (
     <div className="space-y-5">
@@ -41,7 +41,7 @@ export default function Positions() {
         title="Positions"
         subtitle={`${current.positions.length} open · ${fmtEur(current.positions_value)} invested · ${fmtEur(current.cash)} cash`}
         action={
-          <div className="flex gap-2">
+          <div className={cx("flex gap-2", isTwin(mode) && "hidden")}>
             <Button onClick={() => setCash(true)}>
               <Wallet className="h-4 w-4" /> Cash
             </Button>
@@ -61,7 +61,7 @@ export default function Positions() {
       {current.positions.length === 0 ? (
         <Card>
           <Empty icon={<Briefcase className="h-6 w-6" />} title="No open position">
-            {live ? "Record a fill from a proposal, or a trade you made yourself with “Manual trade”." : "Positions open when paper proposals fill."}
+            {live ? "Record a fill from a proposal, or a trade you made yourself with “Manual trade”." : isTwin(mode) ? "The twin follows every proposal by itself." : "Positions open when paper proposals fill."}
           </Empty>
         </Card>
       ) : (
